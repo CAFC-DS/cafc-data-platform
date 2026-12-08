@@ -161,7 +161,9 @@ Both use the same `sync.py`.
 ## Calls I made (correct any)
 
 - **Physical normalisation:** match totals (`average_per=match`). Per-90 and per-60-ball-in-play figures are rebuilt in dbt from totals and the minutes columns (all/tip/otip).
-  - Risk: data_scoring's physical score uses SkillCorner's own p60bip values. Before the backfill, check that dbt's rebuild matches them on one season. If not, also pull `average_per=p60bip`.
+  - Checked 2026-12-08 on Championship 26/27 (6,275 player-matches, `check_normalisation.py`): SkillCorner's p60bip equals `(metric_full_tip + metric_full_otip) / (minutes_full_tip + minutes_full_otip) * 60`.
+    - Median error is 0.007%; max is 0.16% (total distance, HSR, sprint distance, HI count). Rebuild OK, so p60bip isn't pulled separately.
+    - Note: p60bip is a ball-in-play figure, so use tip + otip, not `_full_all`.
 - **Grain:** one row per player per match (`group_by=player,match`), not split by position.
   - GI's default grain may include position: the 7,085 GI rows vs 6,597 physical rows for the same season suggests that.
   - Confirmed on one match: GI with `group_by=player,match` gives 29 rows, the same as the default. Verify across a full season during the build.
