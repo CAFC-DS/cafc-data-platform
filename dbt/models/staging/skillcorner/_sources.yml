@@ -1,0 +1,43 @@
+version: 2
+
+# ============================================================================
+# SKILLCORNER_RAW source tables (python/extract/skillcorner/sync.py; DDL in
+# snowflake/ddl/20261208_skillcorner_raw_v2.sql).
+#
+# Append-only: each season x dataset pull is one LOAD_ID of verbatim API rows
+# in RECORD (VARIANT). Staging models keep the latest LOAD_ID per season and
+# exclude COMPETITION_EDITION_ID < 0 (writer test rows).
+#
+# PHYSICAL_SUMMARY is the legacy per-match CSV table (loaded July 2026) and is
+# no longer written to; its snapshot in SKILLCORNER_ARCHIVE is the copy staging
+# reads, for Championship 2025/26 only (physical licence withdrawn).
+# ============================================================================
+
+sources:
+  - name: skillcorner
+    database: CAFC_DB
+    schema: SKILLCORNER_RAW
+    tables:
+      - name: PHYSICAL_PLAYER_MATCH
+        description: Physical match totals, one RECORD per player x match.
+      - name: GI_PLAYER_MATCH
+        description: Game intelligence match totals with variant splits, one RECORD per player x match per GI_FAMILY.
+      - name: GI_DYNAMIC_EVENTS
+        description: Per-event game intelligence (dynamic events CSV), one RECORD per event. Not modelled yet.
+      - name: MATCHES
+        description: SkillCorner matches per season.
+      - name: COMPETITION_EDITIONS
+        description: Licensed men's seasons seen by each sync run, with physical / GI licence flags.
+      - name: DATA_COLLECTIONS
+        description: /data_collections/ responses per season; WATERMARK_HASH changes when SkillCorner reprocesses.
+      - name: DYNAMIC_EVENTS_STATUS
+        description: Per-match dynamic-events outcome (loaded / http_<code>).
+      - name: PHYSICAL_SUMMARY
+        description: Legacy per-match physical CSV table (July 2026). Frozen; read the archive snapshot instead.
+
+  - name: skillcorner_archive
+    database: CAFC_DB
+    schema: SKILLCORNER_ARCHIVE
+    tables:
+      - name: PHYSICAL_SUMMARY_2026_12_08
+        description: Read-only snapshot of PHYSICAL_SUMMARY. Only copy of Championship 2025/26 physical (edition 1216).
