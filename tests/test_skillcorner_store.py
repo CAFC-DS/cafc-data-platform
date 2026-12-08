@@ -56,3 +56,16 @@ def test_insert_sql_plain_table():
     assert sql == ("INSERT INTO CAFC_DB.SKILLCORNER_RAW.MATCHES (LOAD_ID, REQUEST_PARAMS, RECORD) "
                    "SELECT LOAD_ID, PARSE_JSON(REQUEST_PARAMS_JSON), PARSE_JSON(RECORD_JSON) "
                    "FROM CAFC_DB.SKILLCORNER_RAW.MATCHES_LOAD_TMP")
+
+
+def test_build_load_frame_concatenates_parts_with_per_part_meta():
+    from python.extract.skillcorner.store import build_load_frame
+    df = build_load_frame([([{"a": 1}], _meta(gi_family="passes")),
+                           ([{"a": 2}, {"a": 3}], _meta(gi_family="off_ball_runs")),
+                           ([], _meta(gi_family="passing_options"))])
+    assert list(df.GI_FAMILY) == ["passes", "off_ball_runs", "off_ball_runs"]
+
+
+def test_dynamic_status_sql_treats_rows_in_events_table_as_loaded():
+    from python.extract.skillcorner.store import DYNAMIC_STATUS_SQL
+    assert "GI_DYNAMIC_EVENTS" in DYNAMIC_STATUS_SQL and "'loaded'" in DYNAMIC_STATUS_SQL

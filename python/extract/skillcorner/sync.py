@@ -37,6 +37,7 @@ NO_DATA_STATUSES = {400, 403, 404}
 # 400 = "Data does not meet the quality standard" (live 2026-12-08); SkillCorner
 # can fix that on reprocessing, so recent 400s are retried each run.
 QUALITY_RETRY_DAYS = 30
+MAX_CONSECUTIVE_DYNAMIC_FAILURES = 5
 
 
 def _should_fetch(status: Optional[str], match_day: Optional[date], retry_missing: bool, today: date) -> bool:
@@ -71,101 +72,124 @@ def run(client, store, editions: Optional[list[int]] = None, full: bool = False,
     last = {"physical": store.last_watermarks("physical"), "gi": store.last_watermarks("gi")}
     run_id = None if dry_run else store.open_run(triggered_by)
 
-    def insert(table, data, eid, load_id=None, **extra):
-        meta = {"load_id": load_id or str(uuid.uuid4()), "ingestion_run_id": run_id,
-                "competition_edition_id": eid, "data_version": extra.pop("data_version", None),
-                "request_params": redact(extra.pop("request_params", {}), token),
-                "watermark_hash": extra.pop("watermark_hash", None), **extra}
-        rows[table] += store.insert_load(table, data, meta)
+    try:
+        def meta(eid, load_id=None, **extra):
+            return {"load_id": load_id or str(uuid.uuid4()), "ingestion_run_id": run_id,
+                    "competition_edition_id": eid, "data_version": extra.pop("data_version", None),
+                    "request_params": redact(extra.pop("request_params", {}), token),
+                    "watermark_hash": extra.pop("watermark_hash", None), **extra}
 
-    dynamic_candidates: list[tuple[int, int, Optional[date]]] = []
-    for ed in eds:
-        try:
-            matches = fetch.fetch_matches(client, ed.id)
-            dc = fetch.fetch_data_collections(client, ed.id)
-        except Exception as exc:  # noqa: BLE001 - one season must not stop the run
-            failed.append((ed.id, "matches", _safe(exc, token)))
-            continue
-        state, wm = season_state(matches), watermark_hash(dc)
-        do_physical = ed.physical and needs_pull(state, wm, last["physical"].get(ed.id), full)
-        do_gi = ed.gi and needs_pull(state, wm, last["gi"].get(ed.id), full)
-        plan.append({"edition": ed.id, "name": ed.name, "state": state,
-                     "physical": do_physical, "gi": do_gi})
-        if ed.gi:
-            dynamic_candidates += [
-                (m["id"], ed.id, date.fromisoformat(m["date_time"][:10]) if m.get("date_time") else None)
-                for m in matches if m.get("status") == "closed"]
-        if dry_run:
-            continue
-        try:
-            insert("COMPETITION_EDITIONS", [ed.raw or {"id": ed.id}], ed.id,
-                   physical_licensed=ed.physical, gi_licensed=ed.gi)
-            insert("MATCHES", matches, ed.id, request_params={"competition_edition": ed.id})
-            insert("DATA_COLLECTIONS", [dc] if not isinstance(dc, list) else dc, ed.id, watermark_hash=wm)
-        except Exception as exc:  # noqa: BLE001
-            failed.append((ed.id, "metadata", _safe(exc, token)))
-            continue
-        if not (do_physical or do_gi):
-            summary["skipped"] += 1
-        if do_physical:
+        def insert(table, data, eid, load_id=None, **extra):
+            rows[table] += store.insert_load(table, data, meta(eid, load_id, **extra))
+
+        dynamic_candidates: list[tuple[int, int, Optional[date]]] = []
+        for ed in eds:
             try:
-                data, params = fetch.fetch_physical(client, ed.id)
-                insert("PHYSICAL_PLAYER_MATCH", data, ed.id, data_version=params["data_version"],
-                       request_params=params, watermark_hash=wm)
-            except Exception as exc:  # noqa: BLE001
-                failed.append((ed.id, "physical", _safe(exc, token)))
-        if do_gi:
-            try:
-                pulled = {fam: fetch.fetch_gi(client, ed.id, fam) for fam in fetch.GI_FAMILIES}
-                load_id = str(uuid.uuid4())
-                for fam, (data, params) in pulled.items():
-                    insert("GI_PLAYER_MATCH", data, ed.id, load_id=load_id, gi_family=fam,
-                           data_version=params["data_version"], request_params=params, watermark_hash=wm)
-            except Exception as exc:  # noqa: BLE001
-                failed.append((ed.id, "gi", _safe(exc, token)))
-        if do_physical or do_gi:
-            summary["editions_pulled"] += 1
-
-    if dynamic_events and not dry_run:
-        known = store.dynamic_events_status()
-        today = date.today()
-        buffer: list[tuple[int, int, list[dict]]] = []
-
-        def flush() -> bool:
-            if not buffer:
-                return True
-            eid = buffer[0][1]
-            try:
-                insert("GI_DYNAMIC_EVENTS", [e for _, _, evs in buffer for e in evs], eid,
-                       request_params={"match_ids": [m for m, _, _ in buffer]})
-            except Exception as exc:  # noqa: BLE001
-                failed.append((eid, "dynamic_events", _safe(exc, token)))
-                buffer.clear()
-                return False
-            store.record_dynamic_status([(m, e, "loaded", len(evs), run_id) for m, e, evs in buffer])
-            summary["dynamic_matches_loaded"] += len(buffer)
-            buffer.clear()
-            return True
-
-        for match_id, eid, match_day in dynamic_candidates:
-            if not _should_fetch(known.get(match_id), match_day, retry_missing, today):
+                matches = fetch.fetch_matches(client, ed.id)
+                dc = fetch.fetch_data_collections(client, ed.id)
+            except Exception as exc:  # noqa: BLE001 - one season must not stop the run
+                failed.append((ed.id, "matches", _safe(exc, token)))
                 continue
-            if buffer and (buffer[0][1] != eid or len(buffer) >= dynamic_batch) and not flush():
-                break
+            state, wm = season_state(matches), watermark_hash(dc)
+            do_physical = ed.physical and needs_pull(state, wm, last["physical"].get(ed.id), full)
+            do_gi = ed.gi and needs_pull(state, wm, last["gi"].get(ed.id), full)
+            plan.append({"edition": ed.id, "name": ed.name, "state": state,
+                         "physical": do_physical, "gi": do_gi})
+            if ed.gi:
+                dynamic_candidates += [
+                    (m["id"], ed.id, date.fromisoformat(m["date_time"][:10]) if m.get("date_time") else None)
+                    for m in matches if m.get("status") == "closed"]
+            if dry_run:
+                continue
             try:
-                events = fetch.fetch_dynamic_events(client, match_id)
-            except SkillCornerError as exc:
-                if exc.status in NO_DATA_STATUSES:
-                    store.record_dynamic_status([(match_id, eid, f"http_{exc.status}", 0, run_id)])
-                    summary["dynamic_matches_no_data"] += 1
-                    continue
-                failed.append((eid, "dynamic_events", _safe(exc, token)))
-                break
+                insert("COMPETITION_EDITIONS", [ed.raw or {"id": ed.id}], ed.id,
+                       physical_licensed=ed.physical, gi_licensed=ed.gi)
+                insert("MATCHES", matches, ed.id, request_params={"competition_edition": ed.id})
+                insert("DATA_COLLECTIONS", [dc] if not isinstance(dc, list) else dc, ed.id, watermark_hash=wm)
             except Exception as exc:  # noqa: BLE001
-                failed.append((eid, "dynamic_events", _safe(exc, token)))
-                break
-            buffer.append((match_id, eid, events))
-        flush()
+                failed.append((ed.id, "metadata", _safe(exc, token)))
+                continue
+            if not (do_physical or do_gi):
+                summary["skipped"] += 1
+            if do_physical:
+                try:
+                    data, params = fetch.fetch_physical(client, ed.id)
+                    insert("PHYSICAL_PLAYER_MATCH", data, ed.id, data_version=params["data_version"],
+                           request_params=params, watermark_hash=wm)
+                except Exception as exc:  # noqa: BLE001
+                    failed.append((ed.id, "physical", _safe(exc, token)))
+            if do_gi:
+                try:
+                    pulled = {fam: fetch.fetch_gi(client, ed.id, fam) for fam in fetch.GI_FAMILIES}
+                    load_id = str(uuid.uuid4())
+                    # One INSERT for all five families: a failure leaves none of
+                    # them, so the watermark can't mark a half-loaded season done.
+                    rows["GI_PLAYER_MATCH"] += store.insert_load_many("GI_PLAYER_MATCH", [
+                        (data, meta(ed.id, load_id, gi_family=fam, data_version=params["data_version"],
+                                    request_params=params, watermark_hash=wm))
+                        for fam, (data, params) in pulled.items()])
+                except Exception as exc:  # noqa: BLE001
+                    failed.append((ed.id, "gi", _safe(exc, token)))
+            if do_physical or do_gi:
+                summary["editions_pulled"] += 1
+
+        if dynamic_events and not dry_run:
+            known = store.dynamic_events_status()
+            today = date.today()
+            buffer: list[tuple[int, int, list[dict]]] = []
+
+            def flush() -> bool:
+                if not buffer:
+                    return True
+                eid = buffer[0][1]
+                try:
+                    insert("GI_DYNAMIC_EVENTS", [e for _, _, evs in buffer for e in evs], eid,
+                           request_params={"match_ids": [m for m, _, _ in buffer]})
+                except Exception as exc:  # noqa: BLE001
+                    failed.append((eid, "dynamic_events", _safe(exc, token)))
+                    buffer.clear()
+                    return False
+                try:
+                    store.record_dynamic_status([(m, e, "loaded", len(evs), run_id) for m, e, evs in buffer])
+                except Exception as exc:  # noqa: BLE001 - rows are in; next run sees them as loaded
+                    failed.append((eid, "dynamic_events", _safe(exc, token)))
+                    buffer.clear()
+                    return False
+                summary["dynamic_matches_loaded"] += len(buffer)
+                buffer.clear()
+                return True
+
+            consecutive_failures = 0
+            for match_id, eid, match_day in dynamic_candidates:
+                if not _should_fetch(known.get(match_id), match_day, retry_missing, today):
+                    continue
+                if buffer and (buffer[0][1] != eid or len(buffer) >= dynamic_batch) and not flush():
+                    break
+                try:
+                    events = fetch.fetch_dynamic_events(client, match_id)
+                except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, SkillCornerError) and exc.status in NO_DATA_STATUSES:
+                        try:
+                            store.record_dynamic_status([(match_id, eid, f"http_{exc.status}", 0, run_id)])
+                        except Exception as store_exc:  # noqa: BLE001
+                            failed.append((eid, "dynamic_events", _safe(store_exc, token)))
+                            break
+                        summary["dynamic_matches_no_data"] += 1
+                        continue
+                    # Transient/unknown: no status row, so it is retried next run;
+                    # keep going so one bad match can't starve every match after it.
+                    failed.append((eid, "dynamic_events", f"match {match_id}: {_safe(exc, token)}"))
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_DYNAMIC_FAILURES:
+                        break
+                    continue
+                consecutive_failures = 0
+                buffer.append((match_id, eid, events))
+            flush()
+    except BaseException as exc:
+        if not dry_run:
+            store.close_run(run_id, "FAILED", f"aborted: {_safe(exc, token)} failed={failed}")
+        raise
 
     if not dry_run:
         status = "SUCCESS" if not failed else "PARTIAL"
