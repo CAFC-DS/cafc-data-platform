@@ -40,6 +40,19 @@ def build_frame(rows: list[dict], meta: dict) -> pd.DataFrame:
     ])
 
 
+def insert_sql(table: str, present: list[str]) -> str:
+    """INSERT ... SELECT from the load's temp table. For GI_DYNAMIC_EVENTS with
+    no MATCH_ID column (batched loads span several matches), MATCH_ID comes
+    from each event's own match_id field."""
+    cols, exprs = list(present), list(present)
+    if table == "GI_DYNAMIC_EVENTS" and "MATCH_ID" not in present:
+        cols.append("MATCH_ID")
+        exprs.append('PARSE_JSON(RECORD_JSON):"match_id"::NUMBER')
+    return (f"INSERT INTO {SCHEMA}.{table} ({', '.join(cols)}, REQUEST_PARAMS, RECORD) "
+            f"SELECT {', '.join(exprs)}, PARSE_JSON(REQUEST_PARAMS_JSON), PARSE_JSON(RECORD_JSON) "
+            f"FROM {SCHEMA}.{table}_LOAD_TMP")
+
+
 class SnowflakeStore:
     def __init__(self, conn):
         self.conn = conn
@@ -56,13 +69,8 @@ class SnowflakeStore:
         if not ok:
             raise RuntimeError(f"write_pandas failed staging {table}")
         present = [c for c in cols if c in df.columns]
-        col_list = ", ".join(present)
         with self.conn.cursor() as cur:
-            cur.execute(
-                f"INSERT INTO {SCHEMA}.{table} ({col_list}, REQUEST_PARAMS, RECORD) "
-                f"SELECT {col_list}, PARSE_JSON(REQUEST_PARAMS_JSON), PARSE_JSON(RECORD_JSON) "
-                f"FROM {SCHEMA}.{tmp}"
-            )
+            cur.execute(insert_sql(table, present))
             n = cur.rowcount
         self.conn.commit()
         return n
@@ -77,11 +85,14 @@ class SnowflakeStore:
             )
             return {int(e): h for e, h in cur.fetchall()}
 
-    def dynamic_events_done(self, retry_missing: bool) -> set[int]:
-        where = "WHERE STATUS = 'loaded'" if retry_missing else ""
+    def dynamic_events_status(self) -> dict[int, str]:
+        """Latest dynamic-events outcome per match ('loaded' or 'http_<code>')."""
         with self.conn.cursor() as cur:
-            cur.execute(f"SELECT DISTINCT MATCH_ID FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS {where}")
-            return {int(r[0]) for r in cur.fetchall()}
+            cur.execute(
+                f"SELECT MATCH_ID, STATUS FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS "
+                f"QUALIFY ROW_NUMBER() OVER (PARTITION BY MATCH_ID ORDER BY CHECKED_AT DESC) = 1"
+            )
+            return {int(m): st for m, st in cur.fetchall()}
 
     def record_dynamic_status(self, rows: Iterable[tuple]) -> None:
         """rows: (match_id, competition_edition_id, status, row_count, ingestion_run_id)."""

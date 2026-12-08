@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Optional
 
 PHYSICAL_COMPONENT = "physical"
@@ -45,10 +46,21 @@ def discover(client) -> list[Edition]:
     return out
 
 
-def season_state(matches: list[dict]) -> str:
-    if matches and all(m.get("status") == "closed" for m in matches):
-        return "finished"
-    return "in_progress"
+QUIET_DAYS_BEFORE_FINISHED = 90
+
+
+def season_state(matches: list[dict], today: Optional[date] = None) -> str:
+    """'finished' only when every listed match is closed AND the latest match
+    is at least 90 days old. The date rule is needed because for some leagues
+    SkillCorner lists only matches already played (confirmed live 2026-12-08:
+    Austria, Belgium, Scotland, Switzerland 26/27 mid-season, all 'closed'),
+    and 90 days clears a winter break."""
+    if not matches or any(m.get("status") != "closed" for m in matches):
+        return "in_progress"
+    dates = [date.fromisoformat(m["date_time"][:10]) for m in matches if m.get("date_time")]
+    if dates and ((today or date.today()) - max(dates)).days < QUIET_DAYS_BEFORE_FINISHED:
+        return "in_progress"
+    return "finished"
 
 
 def watermark_hash(data_collections: Any) -> str:
