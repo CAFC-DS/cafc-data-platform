@@ -40,3 +40,19 @@ def test_table_columns_cover_ddl_tables():
     assert "GI_FAMILY" in TABLE_COLUMNS["GI_PLAYER_MATCH"]
     assert "MATCH_ID" in TABLE_COLUMNS["GI_DYNAMIC_EVENTS"]
     assert {"PHYSICAL_LICENSED", "GI_LICENSED"} <= set(TABLE_COLUMNS["COMPETITION_EDITIONS"])
+
+
+def test_insert_sql_derives_dynamic_event_match_id_from_record():
+    from python.extract.skillcorner.store import insert_sql
+    sql = insert_sql("GI_DYNAMIC_EVENTS", ["LOAD_ID", "COMPETITION_EDITION_ID"])
+    assert "(LOAD_ID, COMPETITION_EDITION_ID, MATCH_ID, REQUEST_PARAMS, RECORD)" in sql
+    assert 'PARSE_JSON(RECORD_JSON):"match_id"::NUMBER' in sql
+    assert "FROM CAFC_DB.SKILLCORNER_RAW.GI_DYNAMIC_EVENTS_LOAD_TMP" in sql
+
+
+def test_insert_sql_plain_table():
+    from python.extract.skillcorner.store import insert_sql
+    sql = insert_sql("MATCHES", ["LOAD_ID"])
+    assert sql == ("INSERT INTO CAFC_DB.SKILLCORNER_RAW.MATCHES (LOAD_ID, REQUEST_PARAMS, RECORD) "
+                   "SELECT LOAD_ID, PARSE_JSON(REQUEST_PARAMS_JSON), PARSE_JSON(RECORD_JSON) "
+                   "FROM CAFC_DB.SKILLCORNER_RAW.MATCHES_LOAD_TMP")
