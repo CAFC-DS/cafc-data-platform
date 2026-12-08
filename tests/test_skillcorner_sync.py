@@ -60,6 +60,8 @@ class FakeStore:
         self.watermarks = watermarks or {"physical": {}, "gi": {}}
         self.status = dict(status or {})
         self.fail_insert = None
+        self.fail_status = False
+        self.many_calls = []
         self.inserts = []
         self.statuses = []
         self.runs = []
@@ -70,6 +72,16 @@ class FakeStore:
         self.inserts.append((table, len(rows), dict(meta)))
         return len(rows)
 
+    def insert_load_many(self, table, parts):
+        if self.fail_insert and table == self.fail_insert:
+            raise RuntimeError("snowflake down")
+        self.many_calls.append(table)
+        n = 0
+        for rows, meta in parts:
+            self.inserts.append((table, len(rows), dict(meta)))
+            n += len(rows)
+        return n
+
     def last_watermarks(self, dataset):
         return self.watermarks[dataset]
 
@@ -77,6 +89,8 @@ class FakeStore:
         return self.status
 
     def record_dynamic_status(self, rows):
+        if self.fail_status:
+            raise RuntimeError("status write failed")
         self.statuses.extend(rows)
 
     def open_run(self, triggered_by):
@@ -172,14 +186,24 @@ def test_dynamic_events_only_closed_matches_in_gi_editions():
     assert fetched == ["/match/1/dynamic_events/"]
 
 
-def test_dynamic_events_unexpected_error_stops_step():
+def test_one_failing_match_does_not_block_later_matches():
     client = FakeClient([], [_ed(7)], {7: closed(1, 2)}, fail={("dynamic_events", 1): 503})
     store = FakeStore()
     summary = sync.run(client, store)
     fetched = [p for p, _ in client.calls if "dynamic_events" in p]
-    assert fetched == ["/match/1/dynamic_events/"]
+    assert fetched == ["/match/1/dynamic_events/", "/match/2/dynamic_events/"]
+    assert [(s[0], s[2]) for s in store.statuses] == [(2, "loaded")]
     assert summary["failed"][-1][1] == "dynamic_events"
     assert store.runs[-1] == ("close", "PARTIAL")
+
+
+def test_dynamic_step_stops_after_consecutive_failures():
+    ids = list(range(1, 9))
+    client = FakeClient([], [_ed(7)], {7: closed(*ids)}, fail={("dynamic_events", i): 503 for i in ids})
+    store = FakeStore()
+    sync.run(client, store)
+    fetched = [p for p, _ in client.calls if "dynamic_events" in p]
+    assert len(fetched) == sync.MAX_CONSECUTIVE_DYNAMIC_FAILURES
 
 
 def test_retry_missing_refetches_http_status_matches():
@@ -260,3 +284,44 @@ def test_failed_batch_insert_records_no_status_and_marks_partial():
     assert store.statuses == []
     assert summary["failed"][-1][1] == "dynamic_events"
     assert summary["dynamic_matches_loaded"] == 0
+
+
+def test_gi_families_inserted_in_one_atomic_call():
+    client = FakeClient([], [_ed(1)], {1: closed(10)})
+    store = FakeStore()
+    sync.run(client, store, dynamic_events=False)
+    assert store.many_calls == ["GI_PLAYER_MATCH"]
+    assert len(tables_for(store, 1, "GI_PLAYER_MATCH")) == 5
+
+
+def test_gi_insert_failure_leaves_no_gi_rows_and_partial():
+    client = FakeClient([], [_ed(1)], {1: closed(10)})
+    store = FakeStore()
+    store.fail_insert = "GI_PLAYER_MATCH"
+    summary = sync.run(client, store, dynamic_events=False)
+    assert tables_for(store, 1, "GI_PLAYER_MATCH") == []
+    assert summary["failed"] == [(1, "gi", summary["failed"][0][2])]
+    assert store.runs[-1] == ("close", "PARTIAL")
+
+
+def test_status_write_failure_is_recorded_and_run_closed():
+    client = FakeClient([], [_ed(7)], {7: closed(1)})
+    store = FakeStore()
+    store.fail_status = True
+    summary = sync.run(client, store)
+    assert summary["failed"][-1][1] == "dynamic_events"
+    assert store.runs[-1] == ("close", "PARTIAL")
+
+
+def test_unexpected_store_error_closes_run_failed_and_reraises():
+    import pytest
+    client = FakeClient([_ed(1)], [], {1: closed(1)})
+    store = FakeStore()
+
+    def boom(retry=None):
+        raise RuntimeError("snowflake gone")
+
+    store.dynamic_events_status = boom
+    with pytest.raises(RuntimeError):
+        sync.run(client, store)
+    assert store.runs[-1] == ("close", "FAILED")

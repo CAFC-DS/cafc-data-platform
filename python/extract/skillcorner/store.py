@@ -40,6 +40,26 @@ def build_frame(rows: list[dict], meta: dict) -> pd.DataFrame:
     ])
 
 
+def build_load_frame(parts: list[tuple[list[dict], dict]]) -> pd.DataFrame:
+    """Concatenate several (rows, meta) parts, each with its own meta, so they
+    land in one INSERT (e.g. a season's five GI families)."""
+    frames = [build_frame(rows, meta) for rows, meta in parts if rows]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+# Latest outcome per match. A match with rows in GI_DYNAMIC_EVENTS counts as
+# loaded even without a status row (insert succeeded, status write failed), so
+# it is never fetched and appended twice.
+DYNAMIC_STATUS_SQL = f"""
+SELECT MATCH_ID, STATUS FROM (
+    SELECT MATCH_ID, STATUS, CHECKED_AT FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS
+    UNION ALL
+    SELECT DISTINCT MATCH_ID, 'loaded', '9999-12-31'::TIMESTAMP_NTZ FROM {SCHEMA}.GI_DYNAMIC_EVENTS
+)
+QUALIFY ROW_NUMBER() OVER (PARTITION BY MATCH_ID ORDER BY CHECKED_AT DESC) = 1
+"""
+
+
 def insert_sql(table: str, present: list[str]) -> str:
     """INSERT ... SELECT from the load's temp table. For GI_DYNAMIC_EVENTS with
     no MATCH_ID column (batched loads span several matches), MATCH_ID comes
@@ -58,17 +78,21 @@ class SnowflakeStore:
         self.conn = conn
 
     def insert_load(self, table: str, rows: list[dict], meta: dict) -> int:
-        df = build_frame(rows, meta)
+        return self.insert_load_many(table, [(rows, meta)])
+
+    def insert_load_many(self, table: str, parts: list[tuple[list[dict], dict]]) -> int:
+        """All parts land in one INSERT statement: all of them or none."""
+        df = build_load_frame(parts)
         if df.empty:
             return 0
         cols = TABLE_COLUMNS[table]
-        df = df[[c for c in cols if c in df.columns] + ["REQUEST_PARAMS_JSON", "RECORD_JSON"]]
-        tmp = f"{table}_LOAD_TMP"
-        ok, _, _, _ = write_pandas(self.conn, df, tmp, database="CAFC_DB", schema="SKILLCORNER_RAW",
-                                   auto_create_table=True, overwrite=True, table_type="temporary")
+        present = [c for c in cols if c in df.columns]
+        df = df[present + ["REQUEST_PARAMS_JSON", "RECORD_JSON"]]
+        ok, _, _, _ = write_pandas(self.conn, df, f"{table}_LOAD_TMP", database="CAFC_DB",
+                                   schema="SKILLCORNER_RAW", auto_create_table=True, overwrite=True,
+                                   table_type="temporary")
         if not ok:
             raise RuntimeError(f"write_pandas failed staging {table}")
-        present = [c for c in cols if c in df.columns]
         with self.conn.cursor() as cur:
             cur.execute(insert_sql(table, present))
             n = cur.rowcount
@@ -88,10 +112,7 @@ class SnowflakeStore:
     def dynamic_events_status(self) -> dict[int, str]:
         """Latest dynamic-events outcome per match ('loaded' or 'http_<code>')."""
         with self.conn.cursor() as cur:
-            cur.execute(
-                f"SELECT MATCH_ID, STATUS FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS "
-                f"QUALIFY ROW_NUMBER() OVER (PARTITION BY MATCH_ID ORDER BY CHECKED_AT DESC) = 1"
-            )
+            cur.execute(DYNAMIC_STATUS_SQL)
             return {int(m): st for m, st in cur.fetchall()}
 
     def record_dynamic_status(self, rows: Iterable[tuple]) -> None:
