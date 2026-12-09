@@ -2,7 +2,7 @@
   no_orphan_kpis
   --------------
   Fail the refresh if any IMPECT player who has KPI rows in
-  IMPECT_RAW.CHAMPIONSHIP_PLAYER_KPIS doesn't resolve to a CAFC_PLAYER_ID
+  IMPECT_RAW.MATCH_PLAYER_KPIS or CHAMPIONSHIP_PLAYER_KPIS doesn't resolve to a CAFC_PLAYER_ID
   via core_player_id_resolutions.
 
   When this fires, the matcher saw the external player but either:
@@ -23,7 +23,7 @@
 
 with kpi_players as (
     select distinct impect_player_id::varchar as source_player_id
-    from {{ ref('stg_impect__championship_player_kpis') }}
+    from {{ ref('stg_impect__match_player_kpis') }}
 ),
 
 linked as (

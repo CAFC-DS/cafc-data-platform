@@ -18,13 +18,15 @@
     incremental_strategy: merge           (UPSERT semantics)
 
   Incremental cursor:
-    Process rows whose source.scheduled_at falls inside a 7-day lookback
-    window from the highest scheduled_at currently in the target. The
-    lookback catches late-arriving recalculations (IMPECT re-computes KPIs
-    for recent fixtures); the MERGE on the unique key dedupes any overlap.
+    Process rows loaded since the highest loaded_at in the target. IMPECT
+    recalculates old matches (all of them in Nov 2026), and the impect-sync
+    service re-downloads them, so a cursor on scheduled_at would miss those
+    updates; loaded_at catches them at any age. Championship-table rows have
+    null loaded_at and are picked up on a full refresh only.
 
   Provider scope:
-    Today only IMPECT (CHAMPIONSHIP_PLAYER_KPIS via staging). When other
+    Today only IMPECT, every in-scope league (stg_impect__match_player_kpis:
+    MATCH_PLAYER_KPIS plus the older CHAMPIONSHIP_PLAYER_KPIS). When other
     providers come online (Wyscout, Statsbomb), UNION ALL their staging
     models here — the resolution bridges already accept any source_system.
 
@@ -42,7 +44,7 @@
 ) }}
 
 with stg as (
-    select * from {{ ref('stg_impect__championship_player_kpis') }}
+    select * from {{ ref('stg_impect__match_player_kpis') }}
 ),
 
 resolved_player as (
@@ -70,7 +72,8 @@ joined as (
         stg.match_share,
         'IMPECT'                    as source_system,
         stg.impect_player_id        as source_player_id,
-        stg.impect_match_id         as source_fixture_id
+        stg.impect_match_id         as source_fixture_id,
+        stg.loaded_at
     from stg
     join resolved_player rp
       on  rp.source_system    = 'IMPECT'
@@ -80,8 +83,8 @@ joined as (
       and rf.source_fixture_id = stg.impect_match_id::varchar
 
     {% if is_incremental() %}
-    where stg.scheduled_at >= (
-        select dateadd(day, -7, coalesce(max(scheduled_at), '1900-01-01'::timestamp_ntz))
+    where stg.loaded_at > (
+        select coalesce(max(loaded_at), '1900-01-01'::timestamp_ntz)
         from {{ this }}
     )
     {% endif %}
