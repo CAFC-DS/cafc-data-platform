@@ -56,10 +56,14 @@ def get_connection(
 
     account = os.environ["SNOWFLAKE_ACCOUNT"]
     user    = os.environ["SNOWFLAKE_USER"]
-    key_path = _resolve_key_path(os.environ["SNOWFLAKE_PRIVATE_KEY_PATH"])
-
-    with key_path.open("rb") as f:
-        private_key = load_pem_private_key(f.read(), password=None)
+    # Railway holds the PEM itself in SNOWFLAKE_PRIVATE_KEY (newlines escaped);
+    # locally it's a file named by SNOWFLAKE_PRIVATE_KEY_PATH.
+    pem_text = os.environ.get("SNOWFLAKE_PRIVATE_KEY")
+    if pem_text:
+        pem = pem_text.replace("\\n", "\n").encode()
+    else:
+        pem = _resolve_key_path(os.environ["SNOWFLAKE_PRIVATE_KEY_PATH"]).read_bytes()
+    private_key = load_pem_private_key(pem, password=None)
 
     return snowflake.connector.connect(
         account=account,
