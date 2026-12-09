@@ -14,7 +14,7 @@ reports at 11:00–12:00. Entrypoint `python/extract/impect/railway_sync.py`, im
 
 | Stage | What it does |
 |---|---|
-| `catalogue` | Replaces `ITERATIONS` and `COUNTRIES`; finds the live iterations (men's adult, seasons in `SYNC_SEASONS`) |
+| `catalogue` | Replaces `ITERATIONS` and `COUNTRIES`; finds the live iterations (men's adult and youth, seasons in `SYNC_SEASONS`) |
 | `master` | Replaces `PLAYERS` and `SQUADS` rows for live iterations (plus `COACHES` and `STADIUMS` on Sundays); IMPECT player/squad merges and deletes go to `CORE.IMPECT_MERGE_REVIEW` |
 | `identity_players` | Links new IMPECT players to CAFC ids. If it would create more than `IDENTITY_MAX_NEW_PLAYERS`, it applies nothing and reports `SKIPPED_GUARD` |
 | `enqueue` | Replaces `MATCHES` rows for live iterations; queues matches that are new, failed, or recalculated by IMPECT since we loaded them; queues recalculated older matches from `update/matchdata`; removes matches from `delete/matches` |

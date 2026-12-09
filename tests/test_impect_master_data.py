@@ -51,9 +51,9 @@ def staged(monkeypatch):
     return calls
 
 
-def test_in_scope_excludes_womens_youth_and_other_seasons():
+def test_in_scope_keeps_youth_excludes_womens_and_other_seasons():
     its = [it(1, "26/27"), it(2, "26/27", gender="FEMALE"), it(3, "25/26"), it(4, "2026", age="YOUTH"), it(5, "2026")]
-    assert [i["id"] for i in md.in_scope_iterations(its, {"26/27", "2026"})] == [1, 5]
+    assert [i["id"] for i in md.in_scope_iterations(its, {"26/27", "2026"})] == [1, 4, 5]
 
 
 def test_replace_iteration_rows_deletes_only_those_iterations_then_inserts(staged):

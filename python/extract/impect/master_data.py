@@ -1,7 +1,7 @@
 """Catalogue and master data for the impect-sync service.
 
 ITERATIONS and COUNTRIES are replaced in full; PLAYERS, SQUADS, COACHES and
-STADIUMS are replaced per iteration for the in-scope (men's adult, live
+STADIUMS are replaced per iteration for the in-scope (men's, live
 season) iterations, leaving every other iteration's rows alone. Replacement
 is DELETE + INSERT in one transaction, so table grants and columns survive
 (unlike write_pandas overwrite). IMPECT player/squad merges and deletes go to
@@ -38,12 +38,11 @@ def _nested(row: dict, key: str) -> Any:
 
 
 def in_scope_iterations(iterations: list[dict], seasons: set[str]) -> list[dict]:
-    """Men's adult iterations in ``seasons``."""
+    """Men's iterations (adult and youth) in ``seasons``."""
     out = []
     for it in iterations:
         gender = str(_nested(it, "competition.gender") or "").upper()
-        age = str(_nested(it, "competition.ageGroup") or "").upper()
-        if "FEMALE" in gender or "WOMEN" in gender or age == "YOUTH":
+        if "FEMALE" in gender or "WOMEN" in gender:
             continue
         if it.get("season") in seasons:
             out.append(it)
