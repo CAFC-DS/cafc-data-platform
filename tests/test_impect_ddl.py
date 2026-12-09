@@ -6,7 +6,8 @@ DDL = (Path(__file__).resolve().parents[1] / "snowflake/ddl/20261210_impect_sync
 
 
 def test_new_tables_declared():
-    for t in ("IMPECT_RAW.MATCH_PLAYER_KPIS", "IMPECT_RAW.MATCH_SQUAD_KPIS", "CORE.IMPECT_MERGE_REVIEW"):
+    for t in ("IMPECT_RAW.MATCH_PLAYER_KPIS", "IMPECT_RAW.MATCH_SQUAD_KPIS", "CORE.IMPECT_MERGE_REVIEW",
+              "IMPECT_RAW.SQUAD_RATINGS"):
         assert f"CREATE TABLE IF NOT EXISTS CAFC_DB.{t}" in DDL
 
 

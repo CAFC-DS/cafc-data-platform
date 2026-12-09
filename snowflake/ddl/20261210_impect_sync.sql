@@ -66,3 +66,14 @@ UPDATE CAFC_DB.CORE.IMPECT_EVENT_BACKFILL_QUEUE q
   FROM CAFC_DB.IMPECT_RAW.ITERATIONS i
  WHERE i.ID = q.ITERATION_ID
    AND q.COMPETITION_ID IS NULL;
+
+-- IMPECT squad ratings per iteration and rating date (never loaded before; the
+-- weekly season stage replaces each live iteration's rows).
+CREATE TABLE IF NOT EXISTS CAFC_DB.IMPECT_RAW.SQUAD_RATINGS (
+    ITERATION_ID      NUMBER        NOT NULL,
+    RATING_DATE       DATE,
+    SQUAD_ID          NUMBER        NOT NULL,
+    VALUE             FLOAT,
+    INGESTION_RUN_ID  NUMBER,
+    LOADED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
