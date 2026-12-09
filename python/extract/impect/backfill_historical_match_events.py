@@ -317,7 +317,7 @@ def _claim_batch(batch_size: int, max_attempts: int, iteration_ids: set[int] | N
                       AND (NEXT_ATTEMPT_AT IS NULL OR NEXT_ATTEMPT_AT <= CURRENT_TIMESTAMP())
                       AND ATTEMPT_COUNT < %(max_attempts)s
                       {scope}
-                    ORDER BY SCHEDULED_AT NULLS FIRST, MATCH_ID
+                    ORDER BY PRIORITY, SCHEDULED_AT DESC NULLS LAST, MATCH_ID
                     LIMIT %(batch_size)s
                  )
                 """,
