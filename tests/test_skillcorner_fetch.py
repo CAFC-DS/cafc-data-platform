@@ -1,6 +1,6 @@
 from python.extract.skillcorner import fetch
 from python.extract.skillcorner.fetch import (
-    GI_FAMILIES, GI_VARIANTS, PHYSICAL_PARAMS, fetch_dynamic_events, fetch_gi, fetch_physical,
+    DYNAMIC_EVENTS_PARAMS, GI_FAMILIES, GI_VARIANTS, PHYSICAL_PARAMS, fetch_dynamic_events, fetch_gi, fetch_physical,
 )
 
 
@@ -29,7 +29,7 @@ def test_physical_params_exact():
     assert sent == {**PHYSICAL_PARAMS, "competition_edition": 1569}
     assert PHYSICAL_PARAMS == {
         "group_by": "player,match", "average_per": "match", "response_format": "json",
-        "data_version": "3.0.3", "period": "full,h1,h2", "possession": "all,tip,otip",
+        "data_version": "4.0", "period": "full,h1,h2", "possession": "all,tip,otip",
     }
     assert params == sent and rows == [{"match_id": 1}]
 
@@ -68,6 +68,13 @@ def test_dynamic_events_path():
     c = FakeClient()
     assert fetch_dynamic_events(c, 2088674) == [{"event_id": "a"}]
     assert c.calls[0][:2] == ("get_csv", "/match/2088674/dynamic_events/")
+
+
+def test_dynamic_events_request_version_3():
+    # Without data_version the API serves version 2, which lacks the EPV columns.
+    c = FakeClient()
+    fetch_dynamic_events(c, 2088674)
+    assert c.calls[0][2] == {"data_version": "3"} == DYNAMIC_EVENTS_PARAMS
 
 
 def test_matches_and_data_collections_paths():

@@ -16,7 +16,7 @@ PHYSICAL_PARAMS = {
     "group_by": "player,match",
     "average_per": "match",
     "response_format": "json",
-    "data_version": "3.0.3",
+    "data_version": "4.0",
     "period": "full,h1,h2",
     "possession": "all,tip,otip",
 }
@@ -27,6 +27,9 @@ GI_BASE_PARAMS = {
     "data_version": "3",
 }
 GI_PAGE_SIZE = 10000
+
+# Without data_version the API serves dynamic events version 2 (no EPV columns).
+DYNAMIC_EVENTS_PARAMS = {"data_version": "3"}
 
 GI_FAMILIES = {
     "off_ball_runs": "in_possession/off_ball_runs",
@@ -65,4 +68,4 @@ def fetch_data_collections(client, edition_id: int) -> Any:
 
 
 def fetch_dynamic_events(client, match_id: int) -> list[dict]:
-    return client.get_csv(f"/match/{match_id}/dynamic_events/")
+    return client.get_csv(f"/match/{match_id}/dynamic_events/", dict(DYNAMIC_EVENTS_PARAMS))
