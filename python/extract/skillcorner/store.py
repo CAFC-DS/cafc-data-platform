@@ -9,6 +9,8 @@ load lands in a single statement (all of it or none of it).
 from __future__ import annotations
 
 import json
+import time
+import uuid
 from typing import Iterable, Optional
 
 import pandas as pd
@@ -73,9 +75,30 @@ def insert_sql(table: str, present: list[str]) -> str:
             f"FROM {SCHEMA}.{table}_LOAD_TMP")
 
 
+# Snowflake session tokens die ~4h into a connection even with
+# client_session_keep_alive (the 2026-12-08 backfill stopped loading at 3h56m),
+# so a long run swaps in a fresh connection well before that.
+MAX_CONNECTION_AGE_S = 3 * 3600
+
+
 class SnowflakeStore:
-    def __init__(self, conn):
-        self.conn = conn
+    def __init__(self, conn, reconnect=None, max_age_s: float = MAX_CONNECTION_AGE_S, clock=time.monotonic):
+        self._conn = conn
+        self._reconnect = reconnect
+        self._max_age_s = max_age_s
+        self._clock = clock
+        self._opened_at = clock()
+
+    @property
+    def conn(self):
+        if self._reconnect and self._clock() - self._opened_at > self._max_age_s:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001 - an expired session may refuse to close
+                pass
+            self._conn = self._reconnect()
+            self._opened_at = self._clock()
+        return self._conn
 
     def insert_load(self, table: str, rows: list[dict], meta: dict) -> int:
         return self.insert_load_many(table, [(rows, meta)])
@@ -128,13 +151,17 @@ class SnowflakeStore:
         self.conn.commit()
 
     def open_run(self, triggered_by: str) -> int:
+        # Identity values aren't ordered across sessions, so MAX(RUN_ID) can be
+        # another run's row; find ours by a token only this insert carries.
+        notes = f"skillcorner sync run {uuid.uuid4()}"
         with self.conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO CAFC_DB.CORE.INGESTION_RUNS (SOURCE_SYSTEM, TRIGGERED_BY, NOTES) "
                 "VALUES (%(src)s, %(by)s, %(notes)s)",
-                {"src": "SKILLCORNER", "by": triggered_by, "notes": "skillcorner sync run"},
+                {"src": "SKILLCORNER", "by": triggered_by, "notes": notes},
             )
-            cur.execute("SELECT MAX(RUN_ID) FROM CAFC_DB.CORE.INGESTION_RUNS")
+            cur.execute("SELECT RUN_ID FROM CAFC_DB.CORE.INGESTION_RUNS WHERE NOTES = %(notes)s",
+                        {"notes": notes})
             run_id = int(cur.fetchone()[0])
         self.conn.commit()
         return run_id
@@ -153,5 +180,7 @@ def connect(conn: Optional[object] = None) -> SnowflakeStore:
     if conn is None:
         from python import _snowflake
         _snowflake.load_env()
-        conn = _snowflake.get_connection(schema="SKILLCORNER_RAW")
+        def factory():
+            return _snowflake.get_connection(schema="SKILLCORNER_RAW")
+        return SnowflakeStore(factory(), reconnect=factory)
     return SnowflakeStore(conn)
