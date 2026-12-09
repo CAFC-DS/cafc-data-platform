@@ -69,3 +69,72 @@ def test_build_load_frame_concatenates_parts_with_per_part_meta():
 def test_dynamic_status_sql_treats_rows_in_events_table_as_loaded():
     from python.extract.skillcorner.store import DYNAMIC_STATUS_SQL
     assert "GI_DYNAMIC_EVENTS" in DYNAMIC_STATUS_SQL and "'loaded'" in DYNAMIC_STATUS_SQL
+
+
+class _FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self._result = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.conn.executed.append((sql, params))
+        if "MAX(RUN_ID)" in sql:
+            self._result = (29001,)  # someone else's, higher-numbered run
+        elif sql.lstrip().upper().startswith("SELECT RUN_ID"):
+            inserted = next(p for s, p in self.conn.executed if s.lstrip().upper().startswith("INSERT"))
+            assert params["notes"] == inserted["notes"]
+            self._result = (28902,)
+
+    def fetchone(self):
+        return self._result
+
+
+class _FakeConn:
+    def __init__(self, name="c"):
+        self.name = name
+        self.executed = []
+        self.closed = False
+
+    def cursor(self):
+        return _FakeCursor(self)
+
+    def commit(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_open_run_returns_its_own_row_not_max_run_id():
+    # Snowflake identity values aren't ordered across sessions: MAX(RUN_ID)
+    # returned another run's id (29001) when this run's row was 28902.
+    from python.extract.skillcorner.store import SnowflakeStore
+    store = SnowflakeStore(_FakeConn())
+    assert store.open_run("test") == 28902
+    assert not any("MAX(RUN_ID)" in s for s, _ in store.conn.executed)
+
+
+def test_store_reconnects_before_session_token_expires():
+    from python.extract.skillcorner.store import SnowflakeStore
+    now = [0.0]
+    made = []
+
+    def factory():
+        made.append(_FakeConn(f"c{len(made) + 1}"))
+        return made[-1]
+
+    first = _FakeConn("c0")
+    store = SnowflakeStore(first, reconnect=factory, max_age_s=3 * 3600, clock=lambda: now[0])
+    assert store.conn is first
+    now[0] = 3 * 3600 - 1
+    assert store.conn is first
+    now[0] = 3 * 3600 + 1
+    assert store.conn is made[0] and first.closed
+    now[0] += 60
+    assert store.conn is made[0] and len(made) == 1
