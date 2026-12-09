@@ -120,3 +120,27 @@ def test_one_iteration_failing_does_not_stop_the_table(monkeypatch):
     monkeypatch.setattr(md, "replace_iteration_rows", lambda conn, table, ids, df: seen.append((table, ids)) or len(df))
     out = md.refresh_master(FakeConn(), [it(1, "26/27"), it(2, "26/27")], run_id=1, weekly=False)
     assert ("PLAYERS", [2]) in seen and out["failed"] == {"PLAYERS": [1]}
+
+
+def test_refused_iteration_is_out_of_scope_not_a_failure(monkeypatch):
+    _patch_api(monkeypatch)
+
+    def players(iteration_id):
+        if iteration_id == 1:
+            raise Exception('403 error from /players: {"message":"Iteration is not allowed for this user."}')
+        return {"data": [{"id": 7}]}
+
+    monkeypatch.setattr(md.api, "get_players", players)
+    seen = []
+    monkeypatch.setattr(md, "replace_iteration_rows", lambda conn, table, ids, df: seen.append((table, ids)) or len(df))
+    out = md.refresh_master(FakeConn(), [it(1, "26/27"), it(2, "26/27")], run_id=1, weekly=False)
+    assert out["failed"] == {} and ("PLAYERS", [2]) in seen and out["refused"] == {"PLAYERS": [1]}
+
+
+def test_empty_iteration_keeps_its_existing_rows(monkeypatch):
+    _patch_api(monkeypatch)
+    monkeypatch.setattr(md.api, "get_players", lambda iid: {"data": []} if iid == 1 else {"data": [{"id": 7}]})
+    seen = []
+    monkeypatch.setattr(md, "replace_iteration_rows", lambda conn, table, ids, df: seen.append((table, ids)) or len(df))
+    md.refresh_master(FakeConn(), [it(1, "26/27"), it(2, "26/27")], run_id=1, weekly=False)
+    assert ("PLAYERS", [2]) in seen

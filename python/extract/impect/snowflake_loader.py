@@ -47,6 +47,8 @@ def get_connection():
         # time so a CLI flag such as --query-tag can set it).
         session_parameters={"QUERY_TAG": os.getenv("SNOWFLAKE_QUERY_TAG") or DEFAULT_QUERY_TAG},
         ocsp_fail_open=True,
+        # The impect-sync run holds one session through a drain of up to ~4 hours.
+        client_session_keep_alive=True,
     )
     return conn
 

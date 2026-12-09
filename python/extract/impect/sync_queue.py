@@ -152,8 +152,9 @@ def live_candidates(api_matches: list[dict], iteration: dict, queue_state: dict[
     """Matches of one live iteration that need (re)loading.
 
     ``queue_state`` maps match id to (STATUS, COMPLETED_AT as naive UTC). A match
-    IMPECT marks available is queued when we have no row for it, when it failed,
-    or when IMPECT recalculated it after we last loaded it (or found no data).
+    IMPECT marks available is queued when we have no row for it, or when IMPECT
+    recalculated it after our last attempt (loaded, no data, or failed). A FAILED
+    row otherwise keeps its own retry budget in the queue.
     Rows already PENDING, RUNNING or DELETED are left alone.
     """
     competition = iteration.get("competition") or {}
@@ -164,7 +165,7 @@ def live_candidates(api_matches: list[dict], iteration: dict, queue_state: dict[
         status, completed_at = queue_state.get(int(match["id"]), (None, None))
         if status in ("PENDING", "RUNNING", "DELETED"):
             continue
-        if status in ("SUCCESS", "NO_EVENT_DATA"):   # only if IMPECT recalculated it since
+        if status in ("SUCCESS", "NO_EVENT_DATA", "FAILED"):   # only if IMPECT recalculated it since
             calculated, loaded = _ts(match.get("lastCalculationDate")), _ts(completed_at)
             if calculated is None or loaded is None or calculated <= loaded:
                 continue

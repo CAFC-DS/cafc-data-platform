@@ -77,3 +77,8 @@ CREATE TABLE IF NOT EXISTS CAFC_DB.IMPECT_RAW.SQUAD_RATINGS (
     INGESTION_RUN_ID  NUMBER,
     LOADED_AT         TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
 );
+
+-- core_player_fixture_kpis now uses LOADED_AT as its incremental cursor. dbt
+-- builds the incremental temp view before append_new_columns runs, so the
+-- column must exist before the first build (NULL for rows already there).
+ALTER TABLE IF EXISTS CAFC_DB.CORE.CORE_PLAYER_FIXTURE_KPIS ADD COLUMN IF NOT EXISTS LOADED_AT TIMESTAMP_NTZ;

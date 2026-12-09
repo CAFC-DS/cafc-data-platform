@@ -80,7 +80,7 @@ def test_live_candidates():
         9: ("FAILED", datetime(2026, 12, 7)),
     }
     items = q.live_candidates([m(1), m(2), m(3), m(4), m(5), m(6), m(7, available=False), m(8), m(9)], ITER, state)
-    assert [i["match_id"] for i in items] == [1, 3, 5, 9]
+    assert [i["match_id"] for i in items] == [1, 3, 5]   # 9 failed after the last calculation: its own retries
     assert items[0] == {"match_id": 1, "iteration_id": 2114, "competition_id": 41, "competition_name": "Championship",
                         "season": "26/27", "scheduled_at": "2026-12-06T15:00:00Z"}
 
@@ -161,3 +161,34 @@ def test_stage_subset(stages):
     ran, _ = stages
     rs.main(["--stages", "enqueue,drain"], now=SUNDAY)
     assert ran == ["enqueue", "drain"]
+
+
+# --- final-review fixes ---------------------------------------------------------------
+
+def test_applied_identity_counts_as_success(stages):
+    _, results = stages
+    results["identity_players"] = ("APPLIED", "{'MINT_NEW': 3}")
+    assert rs.main([], now=WEDNESDAY) == 0
+
+
+def test_a_run_row_that_cannot_be_opened_fails_only_that_stage(stages, monkeypatch):
+    ran, _ = stages
+
+    def open_run(ctx, name):
+        if name == "drain":
+            raise RuntimeError("Authentication token has expired")
+        return 1
+
+    monkeypatch.setattr(rs, "_open_stage_run", open_run)
+    assert rs.main([], now=WEDNESDAY) == 1
+    assert ran[-1] == "dbt" and "drain" not in ran
+
+
+def test_refused_iteration_is_recognised():
+    assert rs.master_data.is_refused(Exception('403 error from /x: {"message":"Iteration is not allowed for this user."}'))
+    assert not rs.master_data.is_refused(Exception("500 error from /x"))
+
+
+def test_live_candidates_leave_failed_rows_to_their_retry_budget():
+    state = {9: ("FAILED", datetime(2026, 12, 7)), 10: ("FAILED", datetime(2026, 12, 1))}
+    assert [i["match_id"] for i in q.live_candidates([m(9), m(10)], ITER, state)] == [10]

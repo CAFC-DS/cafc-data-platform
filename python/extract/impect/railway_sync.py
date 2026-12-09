@@ -50,7 +50,7 @@ STAGES = ["catalogue", "master", "identity_players", "enqueue", "dbt_pre",
           "identity_fixtures", "drain", "season", "dbt"]
 GATE_STAGES = {"catalogue", "master"}   # if either fails, only drain still runs
 INDEPENDENT = {"drain"}
-OK_STATUSES = {"SUCCESS", "SKIPPED_GUARD"}
+OK_STATUSES = {"SUCCESS", "SKIPPED_GUARD", "APPLIED"}
 QUERY_TAG = "project=cafc-data-platform;job=impect-sync"
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -154,11 +154,12 @@ def stage_enqueue(ctx: _BaseContext, run_id: int | None = None) -> tuple[str, st
             matches = (api.get_matches(int(it["id"])) or {}).get("data") or []
         except Exception as exc:
             print(f"  enqueue: matches for iteration {it['id']} failed: {exc}", flush=True)
-            failed.append(int(it["id"]))
+            if not master_data.is_refused(exc):   # an iteration IMPECT won't serve is out of scope
+                failed.append(int(it["id"]))
             continue
-        ok_ids.append(int(it["id"]))
         items.extend(sync_queue.live_candidates(matches, it, state))
-        if matches:
+        if matches:   # an empty answer never deletes the iteration's existing MATCHES rows
+            ok_ids.append(int(it["id"]))
             match_frames.append(json_to_dataframe({"data": matches}))
     live_ids = {i["match_id"] for i in items}
 
@@ -195,7 +196,8 @@ def _dbt(ctx: _BaseContext, select: str) -> tuple[str, str]:
         dbt_stage.write_profiles(Path(profiles_dir) / "profiles.yml", os.environ)
         result = dbt_stage.run_dbt(select, project, Path(profiles_dir))
     print(result.log_tail, flush=True)
-    notes = f"model_errors={result.model_errors} test_failures={result.test_failures}\n{result.log_tail}"
+    notes = (f"model_errors={result.model_errors} models_skipped={result.models_skipped} "
+             f"test_failures={result.test_failures}\n{result.log_tail[-3800:]}")
     return ("SUCCESS" if result.ok else "FAILED"), notes
 
 
@@ -266,8 +268,9 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
                 print(f"[{name}] skipped: catalogue or master failed", flush=True)
                 continue
             print(f"[{name}] start", flush=True)
-            run_id = _open_stage_run(ctx, name)
+            run_id = None
             try:
+                run_id = _open_stage_run(ctx, name)
                 status, notes = STAGE_FUNCS[name](ctx, run_id)
             except Exception as exc:   # noqa: BLE001 — one stage failing mustn't stop the rest
                 status, notes = "FAILED", f"{type(exc).__name__}: {exc}"

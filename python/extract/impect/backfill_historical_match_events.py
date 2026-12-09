@@ -447,12 +447,24 @@ def _fetch_one(item: dict, run_id: int) -> dict:
             return {"item": item, "status": "NO_EVENT_DATA", **empty, "error": None}
         info = match_info.fetch_row(match_id, iteration_id, run_id)
         competition_id = item.get("competition_id")
-        player_kpis, squad_kpis = kpis.fetch_rows(match_id, iteration_id, competition_id,
-                                                  item.get("season"), None, run_id)
-        set_piece_rows = (set_pieces.fetch_rows(match_id, iteration_id, run_id)
-                          if competition_id in SET_PIECE_COMPETITION_IDS else None)
+        warnings: list[str] = []
+        # KPIs and set pieces never block the events: on an error they're left as they are (None).
+        try:
+            player_kpis, squad_kpis = kpis.fetch_rows(match_id, iteration_id, competition_id,
+                                                      item.get("season"), None, run_id)
+        except Exception as exc:
+            player_kpis = squad_kpis = None
+            warnings.append(f"kpis: {exc}")
+        set_piece_rows = None
+        if competition_id in SET_PIECE_COMPETITION_IDS:
+            try:
+                set_piece_rows = set_pieces.fetch_rows(match_id, iteration_id, run_id)
+            except Exception as exc:
+                warnings.append(f"set pieces: {exc}")
+        for warning in warnings:
+            print(f"match {match_id}: {warning}", file=sys.stderr)
         return {"item": item, "status": "FETCHED", "rows": rows, "info": info, "player_kpis": player_kpis,
-                "squad_kpis": squad_kpis, "set_pieces": set_piece_rows, "error": None}
+                "squad_kpis": squad_kpis, "set_pieces": set_piece_rows, "error": None, "warnings": warnings}
     except Exception as exc:
         return {"item": item, "status": "FAILED", **empty, "error": str(exc)}
 
@@ -488,9 +500,13 @@ def _load_group(session: _Session, group: list[dict], run_id: int, outcomes: dic
         conn = session.get()
         events.load_events_batch(rows, replace_existing=True, conn=conn)
         match_info.upsert_many(infos, conn=conn)
-        kpis.replace_many([r for result in group for r in result.get("player_kpis") or []],
-                          [r for result in group for r in result.get("squad_kpis") or []],
-                          [result["item"]["match_id"] for result in group], conn)
+        # Only matches that came back with KPI rows are replaced; an error or an empty
+        # answer leaves a match's existing KPI rows in place.
+        with_kpis = [result for result in group if result.get("player_kpis")]
+        if with_kpis:
+            kpis.replace_many([r for result in with_kpis for r in result["player_kpis"]],
+                              [r for result in with_kpis for r in result.get("squad_kpis") or []],
+                              [result["item"]["match_id"] for result in with_kpis], conn)
         piece_rows = [r for result in group for r in result.get("set_pieces") or []]
         if piece_rows:
             set_pieces.upsert(piece_rows, conn=conn)

@@ -18,7 +18,10 @@
     incremental_strategy: merge           (UPSERT semantics)
 
   Incremental cursor:
-    Process rows loaded since the highest loaded_at in the target. IMPECT
+    Process rows loaded in the 7 days before the highest loaded_at in the
+    target. The lookback picks up rows whose player or fixture was linked to a
+    CAFC id after they were loaded (the inner joins drop them until then); the
+    MERGE dedupes the overlap. IMPECT
     recalculates old matches (all of them in Nov 2026), and the impect-sync
     service re-downloads them, so a cursor on scheduled_at would miss those
     updates; loaded_at catches them at any age. Championship-table rows have
@@ -84,7 +87,7 @@ joined as (
 
     {% if is_incremental() %}
     where stg.loaded_at > (
-        select coalesce(max(loaded_at), '1900-01-01'::timestamp_ntz)
+        select dateadd(day, -7, coalesce(max(loaded_at), '1900-01-01'::timestamp_ntz))
         from {{ this }}
     )
     {% endif %}

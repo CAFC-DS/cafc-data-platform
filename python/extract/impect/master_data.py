@@ -131,22 +131,30 @@ def refresh_catalogue(conn, seasons: set[str], run_id: int) -> list[dict]:
     return in_scope_iterations(iterations, seasons)
 
 
-def _pull(table: str, getter: str, iterations: list[dict]) -> tuple[pd.DataFrame, list[int], list[int]]:
-    frames, ok, failed = [], [], []
+def is_refused(exc: Exception) -> bool:
+    """IMPECT's 403 for an iteration this account may not read: out of scope, not a failure."""
+    text = str(exc)
+    return "403" in text and "not allowed" in text.lower()
+
+
+def _pull(table: str, getter: str, iterations: list[dict]) -> tuple[pd.DataFrame, list[int], list[int], list[int]]:
+    """Fetch ``table`` for each iteration. Returns (rows, iterations to replace, failed, refused).
+    An iteration that answers with no rows isn't replaced, so its existing rows stay."""
+    frames, ok, failed, refused = [], [], [], []
     for it in iterations:
         iteration_id = int(it["id"])
         try:
             df = json_to_dataframe(getattr(api, getter)(iteration_id) or {})
         except Exception as exc:
             print(f"  {table}: iteration {iteration_id} failed: {exc}")
-            failed.append(iteration_id)
+            (refused if is_refused(exc) else failed).append(iteration_id)
             continue
-        ok.append(iteration_id)
         if not df.empty:
+            ok.append(iteration_id)
             df["ITERATION_ID"] = iteration_id
             frames.append(df)
     combined = flatten_id_mappings(pd.concat(frames, ignore_index=True)) if frames else pd.DataFrame()
-    return combined, ok, failed
+    return combined, ok, failed, refused
 
 
 def _record_merges(conn, run_id: int, now: datetime) -> int:
@@ -180,9 +188,13 @@ def refresh_master(conn, iterations: list[dict], run_id: int, weekly: bool,
     tables = DAILY_TABLES + (WEEKLY_TABLES if weekly else ())
     rows: dict[str, int] = {}
     failed: dict[str, list[int]] = {}
+    refused: dict[str, list[int]] = {}
     for table, getter in tables:
-        df, ok, bad = _pull(table, getter, iterations)
+        df, ok, bad, no_access = _pull(table, getter, iterations)
         if bad:
             failed[table] = bad
+        if no_access:
+            refused[table] = no_access
         rows[table] = replace_iteration_rows(conn, table, ok, df)
-    return {"rows": rows, "failed": failed, "merge_review": _record_merges(conn, run_id, now)}
+    return {"rows": rows, "failed": failed, "refused": refused,
+            "merge_review": _record_merges(conn, run_id, now)}

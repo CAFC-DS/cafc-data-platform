@@ -85,3 +85,23 @@ CAFC ids are never merged automatically: action player merges with
 ```sql
 select * from CAFC_DB.CORE.IMPECT_MERGE_REVIEW where RESOLVED_AT is null order by SEEN_AT;
 ```
+
+## After the first full load
+
+`core_player_fixture_kpis` is merge-only, so a recalculation that changes a
+player's position or squad for a match leaves the old row in CORE. Check once
+the recalc re-downloads have landed; if the count is material, run
+`dbt build --target prod --full-refresh --select core_player_fixture_kpis+`.
+
+```sql
+-- CORE rows whose (player, match, kpi, squad, position) no longer exists in staging
+select count(*)
+from CAFC_DB.CORE.CORE_PLAYER_FIXTURE_KPIS f
+left join CAFC_DB.IMPECT_RAW_STAGING.STG_IMPECT__MATCH_PLAYER_KPIS s
+  on  s.impect_player_id::varchar = f.source_player_id
+  and s.impect_match_id::varchar  = f.source_fixture_id
+  and s.impect_kpi_id   = f.cafc_kpi_id
+  and s.impect_squad_id = f.impect_squad_id
+  and s.position_code   = f.position_code
+where s.impect_match_id is null;
+```

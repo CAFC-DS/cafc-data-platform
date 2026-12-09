@@ -66,7 +66,10 @@ def refresh_season(conn, iterations: list[dict], run_id: int) -> dict:
             fetched = _fetch_iteration(iteration_id, run_id)
         except Exception as exc:
             print(f"  season: iteration {iteration_id} failed: {exc}")
-            failed.append(iteration_id)
+            if not master_data.is_refused(exc):
+                failed.append(iteration_id)
+            continue
+        if not fetched["ITERATION_PLAYER_KPIS"]:   # nothing back: keep the existing rows
             continue
         ok.append(iteration_id)
         for table, rows in fetched.items():

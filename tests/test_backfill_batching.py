@@ -630,3 +630,36 @@ def test_kpi_load_failure_fails_only_that_match(monkeypatch):
     monkeypatch.setattr(bf.kpis, "replace_many", replace)
     result = bf.process(25, 5, None, load_matches=10, fetch_workers=1)
     assert (result["success"], result["failed"]) == (1, 1)
+
+
+def test_kpi_fetch_error_still_loads_events_and_leaves_kpis_alone(monkeypatch):
+    _patch_fetch(monkeypatch)
+
+    def boom(*a):
+        raise Exception('400 error from /player-kpis: {"message":"no data"}')
+
+    monkeypatch.setattr(bf.kpis, "fetch_rows", boom)
+    monkeypatch.setattr(bf.set_pieces, "fetch_rows", boom)
+    res = bf._fetch_one(_item(competition_id=41), run_id=5)
+    assert res["status"] == "FETCHED" and res["player_kpis"] is None and res["set_pieces"] is None
+    assert "player-kpis" in res["warnings"][0]
+
+
+def test_kpis_replaced_only_for_matches_with_kpi_rows(monkeypatch):
+    conn = FakeConn()
+    session = bf._Session()
+    session._conn = conn
+    monkeypatch.setattr(bf.events, "load_events_batch", lambda rows, replace_existing, conn: len(rows))
+    monkeypatch.setattr(bf.match_info, "upsert_many", lambda rows, conn: len(rows))
+    seen = []
+    monkeypatch.setattr(bf.kpis, "replace_many", lambda p, s, ids, conn: seen.append(ids) or (0, 0))
+    group = [
+        {"item": _item(1), "status": "FETCHED", "rows": _rows(1), "info": {"match_id": 1},
+         "player_kpis": [{"MATCHID": 1}], "squad_kpis": [], "set_pieces": None},
+        {"item": _item(2), "status": "FETCHED", "rows": _rows(2), "info": {"match_id": 2},
+         "player_kpis": None, "squad_kpis": None, "set_pieces": None},     # fetch error
+        {"item": _item(3), "status": "FETCHED", "rows": _rows(3), "info": {"match_id": 3},
+         "player_kpis": [], "squad_kpis": [], "set_pieces": None},         # empty payload
+    ]
+    bf._load_group(session, group, run_id=5, outcomes={})
+    assert seen == [[1]]

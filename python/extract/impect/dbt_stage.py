@@ -2,8 +2,9 @@
 
 The prod profile is written at start-up from the service's Snowflake
 variables, with the key as PEM text (``private_key``), so no key file is in
-the image. A dbt test failure is reported but doesn't fail the run; a model,
-seed or snapshot error does.
+the image. A dbt test failure on its own is reported but doesn't fail the run;
+a model, seed or snapshot error does, and so does a model dbt skipped because a
+test upstream of it failed.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ class DbtResult:
     model_errors: int
     test_failures: int
     log_tail: str
+    models_skipped: int = 0
 
 
 def write_profiles(path: Path, env: Mapping[str, str]) -> None:
@@ -70,4 +72,9 @@ def run_dbt(select: str, project_dir: Path, profiles_dir: Path) -> DbtResult:
                        if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "error")
     test_failures = sum(1 for r in results
                         if str(r.get("unique_id", "")).startswith("test.") and r.get("status") in ("fail", "error"))
-    return DbtResult(ok=model_errors == 0, model_errors=model_errors, test_failures=test_failures, log_tail=tail)
+    # Under dbt build a failing error-severity test skips everything downstream of it,
+    # so a skipped model means CORE didn't refresh: that fails the stage too.
+    models_skipped = sum(1 for r in results
+                         if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "skipped")
+    return DbtResult(ok=model_errors == 0 and models_skipped == 0, model_errors=model_errors,
+                     test_failures=test_failures, log_tail=tail, models_skipped=models_skipped)

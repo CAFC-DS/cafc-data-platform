@@ -18,3 +18,7 @@ def test_queue_columns_added_idempotently():
 
 def test_no_destructive_statements():
     assert not re.search(r"\b(DROP|TRUNCATE)\b", DDL, re.I)
+
+
+def test_fixture_kpis_gets_loaded_at_before_the_first_incremental_build():
+    assert "ALTER TABLE IF EXISTS CAFC_DB.CORE.CORE_PLAYER_FIXTURE_KPIS ADD COLUMN IF NOT EXISTS LOADED_AT" in DDL
