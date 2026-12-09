@@ -105,7 +105,10 @@ five seasons for re-downloads). Women's competitions excluded as today.
    and recompute the in-scope iteration set.
 2. `master`: squads, players, coaches, stadiums from update feeds; apply deletes and
    merges; `COUNTRIES` in full.
-3. `identity`: run `python/identity/matcher.py` and `fixture_matcher.py` (apply mode).
+3. `identity`: run `python/identity/matcher.py` and `fixture_matcher.py` (apply mode),
+   with a guard: if one run would mint more than `IDENTITY_MAX_NEW_PLAYERS`
+   (default 300) new CAFC player ids, it writes the dry-run diff and skips the
+   apply. (Builder's call; the user didn't say otherwise.)
 4. `enqueue`: read `update/matchdata` and `update/matches` since the stored
    watermark; upsert `MATCHES`; put every changed in-scope match on
    `IMPECT_EVENT_BACKFILL_QUEUE` as `PENDING`, with a `REASON` (feed / recalc /
@@ -116,9 +119,18 @@ five seasons for re-downloads). Women's competitions excluded as today.
    `championship-sync`), and replace that match's rows in each table.
 6. `season` (Sundays only): season-average KPIs for in-scope current iterations;
    squad ratings; KPI definitions.
-7. `dbt` (optional, off until prod dbt credentials are on the service):
-   `dbt build --select` the IMPECT staging and the CORE/APP_COMPAT models downstream
-   of them.
+7. `dbt` (on; decided 2026-12-09): `dbt build --target prod --select
+   source:impect+ tag:skillcorner+` from inside the same image, so the app sees
+   new data the same morning. Nothing else runs dbt in production today, so
+   this is the only refresh of `CORE` and `APP_COMPAT` from IMPECT and
+   SkillCorner. Runs even if the drain stage hit its time budget; skipped only if
+   the catalogue or master stage failed. The image adds `dbt-snowflake` and the
+   `dbt/` project; the `prod` target reads the service's existing `SNOWFLAKE_*`
+   variables. Key-in-env auth needs a `private_key` profile field (dbt-snowflake
+   accepts the PEM text), so `profiles.yml` for the service is generated at
+   start-up from `SNOWFLAKE_PRIVATE_KEY`. Test failures are logged and reported
+   in the run's `INGESTION_RUNS` notes, but don't fail the run unless a model
+   failed to build.
 
 Schedule: cron Sun/Wed/Thu 07:00 UTC, so the Championship is fresh before
 post-match reports (11:00 UTC). Stage 6 runs only on Sunday. A run stops claiming
@@ -213,7 +225,5 @@ deploy failed. Discord alerting is out of scope here.
 ## Open items for the builder
 
 - Exact Snowflake role grants for the new tables (DEV_ROLE owns IMPECT_RAW today).
-- Whether `dbt` runs inside this image or as a follow-on service. Default: off,
-  with a flag.
 - The 380 `INGESTION_RUNS` rows stuck at `RUNNING`: close them as `ABANDONED` in
   the first migration.
