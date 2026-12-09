@@ -7,6 +7,7 @@ backfill_historical_match_events._claim_batch).
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import config
@@ -134,3 +135,67 @@ def apply_match_deletes(conn, deletes: list[dict], run_id: int) -> int:
                 raise
         done += 1
     return done
+
+
+def _ts(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    try:
+        return _ts(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def live_candidates(api_matches: list[dict], iteration: dict, queue_state: dict[int, tuple]) -> list[dict]:
+    """Matches of one live iteration that need (re)loading.
+
+    ``queue_state`` maps match id to (STATUS, COMPLETED_AT as naive UTC). A match
+    IMPECT marks available is queued when we have no row for it, when it failed,
+    or when IMPECT recalculated it after we last loaded it (or found no data).
+    Rows already PENDING, RUNNING or DELETED are left alone.
+    """
+    competition = iteration.get("competition") or {}
+    items = []
+    for match in api_matches:
+        if not match.get("available"):
+            continue
+        status, completed_at = queue_state.get(int(match["id"]), (None, None))
+        if status in ("PENDING", "RUNNING", "DELETED"):
+            continue
+        if status in ("SUCCESS", "NO_EVENT_DATA"):   # only if IMPECT recalculated it since
+            calculated, loaded = _ts(match.get("lastCalculationDate")), _ts(completed_at)
+            if calculated is None or loaded is None or calculated <= loaded:
+                continue
+        items.append({"match_id": int(match["id"]), "iteration_id": int(iteration["id"]),
+                      "competition_id": competition.get("id"), "competition_name": competition.get("name"),
+                      "season": iteration.get("season"), "scheduled_at": match.get("scheduledDate")})
+    return items
+
+
+def queue_state(conn, iteration_ids: list[int]) -> dict[int, tuple]:
+    """{match id: (STATUS, COMPLETED_AT in UTC)} for the given iterations' queue rows."""
+    if not iteration_ids:
+        return {}
+    ids = ", ".join(str(int(i)) for i in iteration_ids)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT MATCH_ID, STATUS, CONVERT_TIMEZONE('UTC', COMPLETED_AT::TIMESTAMP_LTZ)::TIMESTAMP_NTZ "
+            f"FROM {QUEUE_TABLE} WHERE ITERATION_ID IN ({ids})"
+        )
+        return {int(mid): (status, done) for mid, status, done in cur.fetchall()}
+
+
+def queued_items(conn, match_ids: list[int]) -> list[dict]:
+    """Queue rows for ``match_ids`` as enqueue items (feed ids outside the live scan)."""
+    if not match_ids:
+        return []
+    ids = ", ".join(str(int(i)) for i in sorted(set(match_ids)))
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT MATCH_ID, ITERATION_ID, COMPETITION_ID, COMPETITION_NAME, SEASON "
+            f"FROM {QUEUE_TABLE} WHERE MATCH_ID IN ({ids}) AND STATUS IN ('SUCCESS', 'NO_EVENT_DATA', 'FAILED')"
+        )
+        return [{"match_id": int(mid), "iteration_id": int(iid), "competition_id": cid, "competition_name": name,
+                 "season": season, "scheduled_at": None} for mid, iid, cid, name, season in cur.fetchall()]

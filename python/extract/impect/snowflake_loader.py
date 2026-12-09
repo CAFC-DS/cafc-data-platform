@@ -20,15 +20,20 @@ def get_connection():
     Returns:
         Snowflake connection object
     """
-    key_path = Path(config.SNOWFLAKE_PRIVATE_KEY_PATH)
-    if not key_path.is_absolute():
-        # The vendored .env stores a path relative to this extractor.  Resolve
-        # it here rather than relying on the caller's working directory, which
-        # makes scheduled/local background workers behave like CLI runs.
-        key_path = Path(__file__).resolve().parent / key_path
-
-    with key_path.open('rb') as key_file:
-        private_key = load_pem_private_key(key_file.read(), password=None)
+    # Railway holds the PEM itself in SNOWFLAKE_PRIVATE_KEY (newlines escaped);
+    # locally it's a file named by SNOWFLAKE_PRIVATE_KEY_PATH.
+    pem_text = os.getenv("SNOWFLAKE_PRIVATE_KEY")
+    if pem_text:
+        private_key = load_pem_private_key(pem_text.replace("\\n", "\n").encode(), password=None)
+    else:
+        key_path = Path(config.SNOWFLAKE_PRIVATE_KEY_PATH)
+        if not key_path.is_absolute():
+            # The vendored .env stores a path relative to this extractor.  Resolve
+            # it here rather than relying on the caller's working directory, which
+            # makes scheduled/local background workers behave like CLI runs.
+            key_path = Path(__file__).resolve().parent / key_path
+        with key_path.open('rb') as key_file:
+            private_key = load_pem_private_key(key_file.read(), password=None)
 
     conn = snowflake.connector.connect(
         account=config.SNOWFLAKE_ACCOUNT,

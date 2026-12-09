@@ -103,13 +103,15 @@ def _replace(conn, table: str, where: str, df: pd.DataFrame) -> int:
     return len(df)
 
 
-def replace_iteration_rows(conn, table: str, iteration_ids: list[int], df: pd.DataFrame) -> int:
+def replace_iteration_rows(conn, table: str, iteration_ids: list[int], df: pd.DataFrame,
+                           key: str = "ITERATION_ID") -> int:
     """Swap ``iteration_ids``' rows of IMPECT_RAW.<table> for ``df`` in one transaction.
-    API fields the table doesn't have are dropped (the table's columns are kept)."""
+    ``key`` is the table's iteration column (ITERATIONID for MATCHES). API fields the
+    table doesn't have are dropped (the table's columns are kept)."""
     if not iteration_ids or df is None or df.empty:
         return 0
     ids = ", ".join(str(int(i)) for i in sorted(iteration_ids))
-    return _replace(conn, table, f" WHERE ITERATION_ID IN ({ids})", df)
+    return _replace(conn, table, f" WHERE {key} IN ({ids})", df)
 
 
 def replace_all_rows(conn, table: str, df: pd.DataFrame) -> int:
