@@ -46,12 +46,32 @@ def stale_matches(api_matches: list[dict], loaded_at: dict[int, datetime]) -> li
 def _loaded(conn, iteration_id: int) -> tuple[dict[int, datetime], dict]:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT MATCH_ID, CONVERT_TIMEZONE('UTC', COMPLETED_AT::TIMESTAMP_LTZ)::TIMESTAMP_NTZ, "
-            f"COMPETITION_ID, COMPETITION_NAME, SEASON FROM {sync_queue.QUEUE_TABLE} "
-            "WHERE ITERATION_ID = %(iid)s AND STATUS = 'SUCCESS'", {"iid": iteration_id})
+            "SELECT q.MATCH_ID, CONVERT_TIMEZONE('UTC', q.COMPLETED_AT::TIMESTAMP_LTZ)::TIMESTAMP_NTZ, "
+            f'i."COMPETITION.ID", q.COMPETITION_NAME, q.SEASON FROM {sync_queue.QUEUE_TABLE} q '
+            "LEFT JOIN CAFC_DB.IMPECT_RAW.ITERATIONS i ON i.ID = q.ITERATION_ID "
+            "WHERE q.ITERATION_ID = %(iid)s AND q.STATUS = 'SUCCESS'", {"iid": iteration_id})
         rows = cur.fetchall()
     return ({int(r[0]): r[1] for r in rows},
             {"competition_id": rows[0][2], "competition_name": rows[0][3], "season": rows[0][4]} if rows else {})
+
+
+def collect(conn, iteration_ids: list[int]) -> tuple[list[dict], list[int]]:
+    """Stale matches across ``iteration_ids`` (live seasons skipped), and the iterations IMPECT refused."""
+    items: list[dict] = []
+    failed: list[int] = []
+    for iteration_id in iteration_ids:
+        loaded, meta = _loaded(conn, iteration_id)
+        if not loaded or meta.get("season") in LIVE_SEASONS:   # live seasons: the sync's live scan
+            continue
+        try:
+            matches = (api.get_matches(iteration_id) or {}).get("data") or []
+        except Exception as exc:   # e.g. 403 "Iteration is not allowed for this user"
+            print(f"  iteration {iteration_id}: {exc}")
+            failed.append(iteration_id)
+            continue
+        items.extend({"match_id": mid, "iteration_id": iteration_id, "scheduled_at": None, **meta}
+                     for mid in stale_matches(matches, loaded))
+    return items, failed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,20 +79,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true", help="queue the stale matches (default: report only)")
     args = parser.parse_args(argv)
     conn = get_connection()
-    by_season: collections.Counter = collections.Counter()
-    items: list[dict] = []
     try:
-        for iteration_id in plan_iteration_ids(backfill_plan.load_plan(PLAN)):
-            loaded, meta = _loaded(conn, iteration_id)
-            if not loaded or meta.get("season") in LIVE_SEASONS:   # live seasons: the sync's live scan
-                continue
-            matches = (api.get_matches(iteration_id) or {}).get("data") or []
-            for mid in stale_matches(matches, loaded):
-                items.append({"match_id": mid, "iteration_id": iteration_id, "scheduled_at": None, **meta})
-                by_season[meta.get("season")] += 1
+        items, failed = collect(conn, plan_iteration_ids(backfill_plan.load_plan(PLAN)))
+        by_season = collections.Counter(i.get("season") for i in items)
         for season, n in sorted(by_season.items(), key=lambda kv: str(kv[0]), reverse=True):
             print(f"  {season}: {n}")
-        print(f"stale matches: {len(items)}")
+        print(f"stale matches: {len(items)}; iterations IMPECT refused: {failed}")
         if args.apply:
             print(f"queued: {sync_queue.enqueue(conn, items, 'recalc', LIVE_SEASONS)}")
         else:

@@ -1,0 +1,26 @@
+# impect-sync (Railway): keeps IMPECT data and the dbt CORE/APP_COMPAT layer current.
+# Cron "0 7 * * 0,3,4" UTC (Sun/Wed/Thu, before the post-match reports). Stages and
+# variables: docs/impect-sync-runbook.md. One stage by hand, e.g. a backfill drain:
+#   python -u railway_sync.py --stages drain
+# Variables: SNOWFLAKE_ACCOUNT / USER / ROLE / WAREHOUSE / DATABASE, SNOWFLAKE_PRIVATE_KEY
+# (PEM text), IMPECT_USERNAME, IMPECT_PASSWORD, optional SYNC_* and BACKFILL_* settings.
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY python/extract/impect/requirements.txt ./requirements.txt
+# write_pandas needs the connector's pandas extra (pyarrow), which requirements.txt omits.
+RUN pip install --no-cache-dir -r requirements.txt "snowflake-connector-python[pandas]" \
+    "cryptography>=42.0.0" \
+    "dbt-core~=1.11.0" "dbt-snowflake~=1.11.0" pyyaml
+
+COPY python/__init__.py python/_snowflake.py python/
+COPY python/identity/ python/identity/
+COPY python/extract/__init__.py python/extract/
+COPY python/extract/impect/ python/extract/impect/
+COPY dbt/ dbt/
+
+ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt
+WORKDIR /app/python/extract/impect
+
+CMD ["python", "-u", "railway_sync.py"]
