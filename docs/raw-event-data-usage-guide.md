@@ -308,7 +308,7 @@ exploring what's available.
 
 ## 3. SkillCorner physical + game intelligence (`SKILLCORNER_RAW`)
 
-Loaded by `python/extract/skillcorner/sync.py`: a one-off backfill, then weekly through `.github/workflows/skillcorner-weekly.yml` (Sunday 07:00 London). Design: `docs/superpowers/specs/2026-12-08-skillcorner-weekly-pipeline-design.md`.
+Loaded by `python/extract/skillcorner/sync.py`: a one-off backfill, then weekly on the Railway service `skillcorner-sync` (`Dockerfile.skillcorner`, Sunday 06:00 UTC). Design: `docs/superpowers/specs/2026-12-08-skillcorner-weekly-pipeline-design.md`.
 
 ### What to query
 
