@@ -11,17 +11,20 @@
   §2.3) lands, since the correct collapse is per-KPI (sum for additive metrics,
   weighted-mean for rates) and can't be done safely without those rules.
 
-  Materialization: incremental MERGE keyed on the natural composite
-  (cafc_player_id, cafc_fixture_id, cafc_kpi_id, impect_squad_id,
-  position_code). Per dbt_project.yml:
-    on_schema_change: append_new_columns  (new IMPECT KPI fields auto-added)
-    incremental_strategy: merge           (UPSERT semantics)
+  Materialization: incremental delete+insert by fixture. Every fixture in the
+  batch has all its CORE rows deleted and replaced by staging's rows, the way
+  the raw loader replaces a match. A MERGE on the natural grain (below) left
+  rows behind when a recalculation changed a player's position or squad
+  (248 of 14,563 rows on match 245449, 2026-12-09), which double-count in sums.
+  The natural grain stays (cafc_player_id, cafc_fixture_id, cafc_kpi_id,
+  impect_squad_id, position_code), enforced by core_player_fixture_kpis_unique.
+  on_schema_change: append_new_columns (new IMPECT KPI fields auto-added).
 
   Incremental cursor:
     Process rows loaded in the 7 days before the highest loaded_at in the
     target. The lookback picks up rows whose player or fixture was linked to a
-    CAFC id after they were loaded (the inner joins drop them until then); the
-    MERGE dedupes the overlap. IMPECT
+    CAFC id after they were loaded (the inner joins drop them until then);
+    re-replacing a fixture is idempotent. IMPECT
     recalculates old matches (all of them in Nov 2026), and the impect-sync
     service re-downloads them, so a cursor on scheduled_at would miss those
     updates; loaded_at catches them at any age. Championship-table rows have
@@ -41,9 +44,9 @@
 
 {{ config(
     materialized='incremental',
-    unique_key=['cafc_player_id', 'cafc_fixture_id', 'cafc_kpi_id', 'impect_squad_id', 'position_code'],
+    unique_key='cafc_fixture_id',
     on_schema_change='append_new_columns',
-    incremental_strategy='merge'
+    incremental_strategy='delete+insert'
 ) }}
 
 with stg as (

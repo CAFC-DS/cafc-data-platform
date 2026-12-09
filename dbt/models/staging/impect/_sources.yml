@@ -138,6 +138,11 @@ sources:
                   arguments:
                     to: source('impect', 'ITERATIONS')
                     field: ID
+                  config:
+                    # IMPECT stops listing some iterations (2324, Promotion League 25/26:
+                    # 306 matches, 2026-12-09); staging inner-joins ITERATIONS, so those
+                    # matches drop out. A warning, so they can't block the CORE build.
+                    severity: warn
           - name: HOMESQUADID
           - name: AWAYSQUADID
           - name: SCHEDULEDDATE
