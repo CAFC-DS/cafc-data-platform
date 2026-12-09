@@ -39,6 +39,8 @@ import config
 import impect_api as api
 import load_match_events as events
 import load_match_info as match_info
+import load_match_kpis as kpis
+import load_set_pieces as set_pieces
 import refresh_iteration_metadata as metadata
 from snowflake_loader import get_connection
 
@@ -52,6 +54,7 @@ DEFAULT_LOAD_MATCHES = 10    # matches per staged load / INSERT ... SELECT
 DEFAULT_FETCH_WORKERS = 3    # concurrent IMPECT fetch threads per process
 MAX_ROWS_PER_LOAD = 80_000   # split a load group that would stage more event rows than this
 FAILED_RETRY_HOURS = 12      # cooldown before a FAILED match is claimable again
+SET_PIECE_COMPETITION_IDS = frozenset({41})  # set pieces are fetched for the Championship only
 
 
 def _records(response: Any) -> list[dict]:
@@ -325,15 +328,15 @@ def _claim_batch(batch_size: int, max_attempts: int, iteration_ids: set[int] | N
                 -- SCHEDULED_AT is used only for ordering.  Some historic provider
                 -- records contain timestamps the connector cannot materialise in
                 -- Python, so don't fetch it back into the worker.
-                SELECT MATCH_ID, ITERATION_ID, COMPETITION_NAME, SEASON
+                SELECT MATCH_ID, ITERATION_ID, COMPETITION_NAME, SEASON, COMPETITION_ID
                   FROM {QUEUE_TABLE} WHERE CLAIMED_BY=%(claim)s ORDER BY SCHEDULED_AT NULLS FIRST, MATCH_ID
                 """,
                 {"claim": claim_token},
             )
             claimed = [
                 {"match_id": int(mid), "iteration_id": int(iid), "competition_name": name,
-                 "season": season}
-                for mid, iid, name, season in cur.fetchall()
+                 "season": season, "competition_id": int(cid) if cid is not None else None}
+                for mid, iid, name, season, cid in cur.fetchall()
             ]
         conn.commit()
         return claim_token, claimed
@@ -431,15 +434,27 @@ class _Session:
 
 
 def _fetch_one(item: dict, run_id: int) -> dict:
-    """Fetch everything IMPECT has for one match. No database access, safe to run in a thread."""
+    """Fetch everything IMPECT has for one match. No database access, safe to run in a thread.
+
+    Besides events and match info: player/squad KPIs for every match with
+    event data, and set pieces for Championship matches.
+    """
+    empty = {"rows": [], "info": None, "player_kpis": [], "squad_kpis": [], "set_pieces": None}
     try:
-        rows = events.fetch_events_for_match(item["match_id"], item["iteration_id"], run_id)
+        match_id, iteration_id = item["match_id"], item["iteration_id"]
+        rows = events.fetch_events_for_match(match_id, iteration_id, run_id)
         if not rows:
-            return {"item": item, "status": "NO_EVENT_DATA", "rows": [], "info": None, "error": None}
-        info = match_info.fetch_row(item["match_id"], item["iteration_id"], run_id)
-        return {"item": item, "status": "FETCHED", "rows": rows, "info": info, "error": None}
+            return {"item": item, "status": "NO_EVENT_DATA", **empty, "error": None}
+        info = match_info.fetch_row(match_id, iteration_id, run_id)
+        competition_id = item.get("competition_id")
+        player_kpis, squad_kpis = kpis.fetch_rows(match_id, iteration_id, competition_id,
+                                                  item.get("season"), None, run_id)
+        set_piece_rows = (set_pieces.fetch_rows(match_id, iteration_id, run_id)
+                          if competition_id in SET_PIECE_COMPETITION_IDS else None)
+        return {"item": item, "status": "FETCHED", "rows": rows, "info": info, "player_kpis": player_kpis,
+                "squad_kpis": squad_kpis, "set_pieces": set_piece_rows, "error": None}
     except Exception as exc:
-        return {"item": item, "status": "FAILED", "rows": [], "info": None, "error": str(exc)}
+        return {"item": item, "status": "FAILED", **empty, "error": str(exc)}
 
 
 def _split_by_rows(fetched: list[dict], max_rows: int) -> list[list[dict]]:
@@ -460,7 +475,8 @@ def _split_by_rows(fetched: list[dict], max_rows: int) -> list[list[dict]]:
 
 
 def _load_group(session: _Session, group: list[dict], run_id: int, outcomes: dict[int, dict]) -> None:
-    """Load a group of matches with one events load and one match-info MERGE.
+    """Load a group of matches: one events load, one match-info MERGE, one KPI
+    replace and (Championship only) one set-piece MERGE, all on one connection.
 
     If the combined load fails, retry the matches one by one so a single bad
     match is marked FAILED instead of failing its neighbours.  Re-loading is
@@ -472,6 +488,12 @@ def _load_group(session: _Session, group: list[dict], run_id: int, outcomes: dic
         conn = session.get()
         events.load_events_batch(rows, replace_existing=True, conn=conn)
         match_info.upsert_many(infos, conn=conn)
+        kpis.replace_many([r for result in group for r in result.get("player_kpis") or []],
+                          [r for result in group for r in result.get("squad_kpis") or []],
+                          [result["item"]["match_id"] for result in group], conn)
+        piece_rows = [r for result in group for r in result.get("set_pieces") or []]
+        if piece_rows:
+            set_pieces.upsert(piece_rows, conn=conn)
     except Exception as exc:
         session.rollback()
         if len(group) == 1:

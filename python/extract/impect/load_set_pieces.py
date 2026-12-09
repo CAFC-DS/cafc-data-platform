@@ -200,9 +200,13 @@ def upsert(rows: list[dict[str, Any]], conn=None) -> None:
             conn.close()
 
 
+def fetch_rows(match_id: int, iteration_id: int | None, run_id: int | None = None) -> list[dict[str, Any]]:
+    """Fetch one match's set pieces as SET_PIECES rows. No database access."""
+    return payload_row(_phases(api.get_match_set_pieces(match_id)), match_id, iteration_id, run_id)
+
+
 def fetch_and_load(match_id: int, iteration_id: int | None, run_id: int | None = None, conn=None) -> None:
-    phases = _phases(api.get_match_set_pieces(match_id))
-    rows = payload_row(phases, match_id, iteration_id, run_id)
+    rows = fetch_rows(match_id, iteration_id, run_id)
     if conn is None:
         upsert(rows)
     else:

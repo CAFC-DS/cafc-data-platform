@@ -202,6 +202,11 @@ def _patch_pipeline(monkeypatch, conn, claimed, fetch):
     monkeypatch.setattr(bf.events, "_close_run", lambda cur, run_id, status, notes="": conn.statements.append((f"CLOSE {status}", notes)))
     monkeypatch.setattr(bf.events, "fetch_events_for_match", fetch)
     monkeypatch.setattr(bf.match_info, "fetch_row", lambda mid, iid, run_id: {"match_id": mid})
+    monkeypatch.setattr(bf.kpis, "fetch_rows",
+                        lambda mid, iid, cid, season, sched, run_id: ([{"MATCHID": mid}], [{"MATCHID": mid}]))
+    monkeypatch.setattr(bf.kpis, "replace_many", lambda p, s, ids, conn: (len(p), len(s)))
+    monkeypatch.setattr(bf.set_pieces, "fetch_rows", lambda mid, iid, run_id: [{"MATCH_ID": mid}])
+    monkeypatch.setattr(bf.set_pieces, "upsert", lambda rows, conn: None)
 
 
 def _items(*ids):
@@ -546,3 +551,82 @@ def test_requeue_dry_run_only_counts(monkeypatch):
 
     assert rq.retry_recent_no_event([10], 14, apply=False) == 4
     assert seen["sql"][0].startswith("SELECT COUNT(*)") and "committed" not in seen
+
+
+# --- Task 3: match KPIs and Championship set pieces ride along with each match ---
+
+def _item(match_id=1, competition_id=7):
+    return {"match_id": match_id, "iteration_id": 2, "competition_id": competition_id,
+            "competition_name": "X", "season": "26/27"}
+
+
+def _patch_fetch(monkeypatch):
+    monkeypatch.setattr(bf.events, "fetch_events_for_match", lambda mid, iid, run_id: _rows(mid, run_id=run_id))
+    monkeypatch.setattr(bf.match_info, "fetch_row", lambda mid, iid, run_id: {"match_id": mid})
+    seen = []
+    monkeypatch.setattr(bf.kpis, "fetch_rows",
+                        lambda mid, iid, cid, season, sched, run_id: seen.append((mid, iid, cid, season, sched))
+                        or ([{"MATCHID": mid}], [{"MATCHID": mid}]))
+    monkeypatch.setattr(bf.set_pieces, "fetch_rows", lambda mid, iid, run_id: [{"MATCH_ID": mid}])
+    return seen
+
+
+def test_fetch_one_includes_kpis_and_skips_set_pieces_outside_championship(monkeypatch):
+    seen = _patch_fetch(monkeypatch)
+    res = bf._fetch_one(_item(competition_id=7), run_id=5)
+    assert res["status"] == "FETCHED"
+    assert res["player_kpis"] == [{"MATCHID": 1}] and res["squad_kpis"] == [{"MATCHID": 1}]
+    assert res["set_pieces"] is None
+    assert seen == [(1, 2, 7, "26/27", None)]
+
+
+def test_fetch_one_fetches_set_pieces_for_championship(monkeypatch):
+    _patch_fetch(monkeypatch)
+    res = bf._fetch_one(_item(competition_id=41), run_id=5)
+    assert res["set_pieces"] == [{"MATCH_ID": 1}]
+
+
+def test_no_event_data_match_skips_kpis(monkeypatch):
+    seen = _patch_fetch(monkeypatch)
+    monkeypatch.setattr(bf.events, "fetch_events_for_match", lambda mid, iid, run_id: [])
+    res = bf._fetch_one(_item(), run_id=5)
+    assert res["status"] == "NO_EVENT_DATA" and seen == []
+
+
+def test_load_group_writes_kpis_and_set_pieces_on_same_connection(monkeypatch):
+    conn = FakeConn()
+    session = bf._Session()
+    session._conn = conn
+    calls = []
+    monkeypatch.setattr(bf.events, "load_events_batch", lambda rows, replace_existing, conn: calls.append(("events", conn)))
+    monkeypatch.setattr(bf.match_info, "upsert_many", lambda rows, conn: calls.append(("match_info", conn)))
+    monkeypatch.setattr(bf.kpis, "replace_many", lambda p, s, ids, conn: calls.append(("kpis", conn, ids)) or (1, 1))
+    monkeypatch.setattr(bf.set_pieces, "upsert", lambda rows, conn: calls.append(("set_pieces", conn, len(rows))))
+    group = [
+        {"item": _item(1, 41), "status": "FETCHED", "rows": _rows(1), "info": {"match_id": 1},
+         "player_kpis": [{"MATCHID": 1}], "squad_kpis": [], "set_pieces": [{"MATCH_ID": 1}]},
+        {"item": _item(2, 7), "status": "FETCHED", "rows": _rows(2), "info": {"match_id": 2},
+         "player_kpis": [{"MATCHID": 2}], "squad_kpis": [], "set_pieces": None},
+    ]
+    outcomes = {}
+    bf._load_group(session, group, run_id=5, outcomes=outcomes)
+    assert [c[0] for c in calls] == ["events", "match_info", "kpis", "set_pieces"]
+    assert all(c[1] is conn for c in calls)
+    assert calls[2][2] == [1, 2] and calls[3][2] == 1
+    assert {m: o["status"] for m, o in outcomes.items()} == {1: "SUCCESS", 2: "SUCCESS"}
+
+
+def test_kpi_load_failure_fails_only_that_match(monkeypatch):
+    conn = FakeConn()
+    _patch_pipeline(monkeypatch, conn, [_item(1), _item(2)], lambda mid, iid, run_id: _rows(mid, run_id=run_id))
+    monkeypatch.setattr(bf.events, "load_events_batch", lambda rows, replace_existing, conn: len(rows))
+    monkeypatch.setattr(bf.match_info, "upsert_many", lambda rows, conn: len(rows))
+
+    def replace(p, s, ids, conn):
+        if 2 in ids:
+            raise RuntimeError("kpi load failed")
+        return len(p), len(s)
+
+    monkeypatch.setattr(bf.kpis, "replace_many", replace)
+    result = bf.process(25, 5, None, load_matches=10, fetch_workers=1)
+    assert (result["success"], result["failed"]) == (1, 1)
