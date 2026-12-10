@@ -48,7 +48,7 @@ class Conn:
                 sql = " ".join(sql.split())
                 conn.stmts.append(sql)
                 if conn.fail_on and re.search(conn.fail_on, sql):
-                    raise RuntimeError("boom")
+                    raise RuntimeError("boom " + sql[:6])
                 s._row = next((r for p, r in conn.fetch.items() if re.search(p, sql)), None)
                 s.rowcount = next((n for p, n in conn.rowcounts.items() if re.search(p, sql)), 0)
 
@@ -61,10 +61,11 @@ class Conn:
         return [s for s in self.stmts if re.search(pattern, s)]
 
 
-def landing_conn(bridges=10_000_000, last=None, **kw):
-    fetch = {
+def landing_conn(bridges=10_000_000, last=None, extra=None, **kw):
+    fetch = {**(extra or {}),
         r"COUNT\(\*\) FROM \S+\._LANDING_BRIDGES": (bridges,),
         r"COUNT\(\*\) FROM \S+\._LANDING_ENTITIES": (500,),
+        r"COUNT\(\*\) FROM \S+\._LANDING_": (10,),
         r"SELECT ROWS_BRIDGES": (last,) if last is not None else None,
     }
     return Conn(fetch=fetch, **kw)
@@ -118,11 +119,11 @@ def test_women_entities_filtered():
     for table, landing in (("BRIDGES", "BRIDGES"), ("OVERLAY_LINKS", "OVERLAY_LINKS"),
                            ("PROVIDER_ALIASES", "PROVIDER_ALIASES")):
         sql = conn.find(rf"^INSERT INTO CAFC_DB\.REEP_RAW\.{table} ")[0]
-        assert ("NOT EXISTS (SELECT 1 FROM CAFC_DB.REEP_RAW._LANDING_ENTITIES e "
+        assert ("NOT (EXISTS (SELECT 1 FROM CAFC_DB.REEP_RAW._LANDING_ENTITIES e "
                 f"WHERE e.LOAD_ID = '{LOAD_ID}' AND e.REEP_ID = s.REEP_ID "
-                "AND e.GENDER = 'women')") in sql
+                "AND LOWER(TRIM(e.GENDER)) = 'women'))") in sql
     ent = conn.find(r"^INSERT INTO CAFC_DB\.REEP_RAW\.ENTITIES ")[0]
-    assert "COALESCE(s.GENDER, '') <> 'women'" in ent
+    assert "COALESCE(LOWER(TRIM(s.GENDER)), '') <> 'women'" in ent
     # blank gender is kept: the filter is on the literal 'women' only
     assert "IS NULL" not in ent
 
@@ -132,7 +133,8 @@ def test_new_rows_antijoin_currently_present_state_only():
     commit_release(conn, RELEASE, LOAD_ID, run_id=1)
     sql = conn.find(r"^INSERT INTO CAFC_DB\.REEP_RAW\.BRIDGES ")[0]
     # present = raw rows not removed after they appeared (reappearance re-inserts)
-    assert "r.REMOVED_IN_RELEASE > t.FIRST_RELEASE" in sql
+    assert "r.REMOVED_IN_RELEASE > t.FIRST_RELEASE" not in sql  # see test_stamp_order_is_numeric
+    assert "> " in sql
     assert "r.TABLE_NAME = 'BRIDGES'" in sql
     for col in ("REEP_ID", "PROVIDER", "NAMESPACE", "EXTERNAL_ID"):
         assert f"p.{col} IS NOT DISTINCT FROM n.{col}" in sql
@@ -201,7 +203,7 @@ def test_archive_and_land_puts_all_files_and_copies_csvs_with_load_id():
     puts = conn.find(r"^PUT ")
     assert len(puts) == 4
     assert ("PUT 'file:///data/LICENSE.txt' @CAFC_DB.REEP_RAW.RELEASE_FILES/2026-11-23.1/ "
-            "AUTO_COMPRESS=FALSE") in puts
+            "AUTO_COMPRESS=FALSE OVERWRITE=TRUE") in puts
     copies = conn.find(r"^COPY INTO")
     assert len(copies) == 3  # LICENSE.txt is PUT only
     alias = [c for c in copies if "_LANDING_PROVIDER_ALIASES" in c][0]
@@ -209,7 +211,7 @@ def test_archive_and_land_puts_all_files_and_copies_csvs_with_load_id():
             f"FROM (SELECT $1, $2, $3, '{LOAD_ID}' FROM "
             "@CAFC_DB.REEP_RAW.RELEASE_FILES/2026-11-23.1/provider_aliases.csv.gz) ") in alias
     assert ("FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP SKIP_HEADER = 1 "
-            "FIELD_OPTIONALLY_ENCLOSED_BY = '\"')") in alias
+            "FIELD_OPTIONALLY_ENCLOSED_BY = '\"') FORCE = TRUE") in alias
     assert max(conn.stmts.index(p) for p in puts) < min(conn.stmts.index(c) for c in copies)
 
 
@@ -218,3 +220,76 @@ def test_load_id_must_be_a_uuid():
         archive_and_land(Conn(), RELEASE, {}, "x'; DROP TABLE y; --")
     with pytest.raises(ValueError):
         commit_release(Conn(), RELEASE, "nope", run_id=1)
+
+
+# --- review round 1 -------------------------------------------------------------
+
+def _removal_sql(conn, table):
+    return conn.find(rf"^INSERT INTO CAFC_DB\.REEP_RAW\.REMOVALS .*'{table}'")[0]
+
+
+def test_c1_entity_removals_key_on_reep_id_and_hash():
+    conn = landing_conn()
+    commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    sql = _removal_sql(conn, "ENTITIES")
+    assert "OBJECT_CONSTRUCT('REEP_ID', p.REEP_ID, 'ROW_HASH', p.ROW_HASH)" in sql
+    assert "n.ROW_HASH IS NOT DISTINCT FROM p.ROW_HASH" in sql
+    # the "already removed" check uses the same (reep_id, hash) key
+    assert "OBJECT_CONSTRUCT('REEP_ID', t.REEP_ID, 'ROW_HASH', t.ROW_HASH)" in sql
+
+
+def test_c2_copy_forces_and_put_overwrites():
+    conn = Conn()
+    archive_and_land(conn, RELEASE, {"bridges.csv.gz": Path("/d/bridges.csv.gz")}, LOAD_ID)
+    assert all(c.endswith("FORCE = TRUE") for c in conn.find(r"^COPY INTO"))
+    assert all("OVERWRITE=TRUE" in c for c in conn.find(r"^PUT "))
+
+
+@pytest.mark.parametrize("table", ["ENTITIES", "BRIDGES", "REDIRECTS",
+                                   "PROVIDER_ALIASES", "OVERLAY_LINKS"])
+def test_c2_empty_landing_table_fails_before_begin(table):
+    conn = landing_conn(extra={rf"COUNT\(\*\) FROM \S+\._LANDING_{table}\b": (0,)})
+    with pytest.raises(GuardError):
+        commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    assert not conn.find(r"^BEGIN") and not conn.find(r"^INSERT INTO")
+
+
+def test_i3_redirects_skip_women_on_either_side():
+    conn = landing_conn()
+    commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    sql = conn.find(r"^INSERT INTO CAFC_DB\.REEP_RAW\.REDIRECTS ")[0]
+    for col in ("FROM_ID", "TO_ID"):
+        assert (f"e.REEP_ID = s.{col} AND LOWER(TRIM(e.GENDER)) = 'women'") in sql
+
+
+def test_i4_removals_skip_entities_filtered_as_women():
+    conn = landing_conn()
+    commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    for table in ("ENTITIES", "BRIDGES", "PROVIDER_ALIASES", "OVERLAY_LINKS"):
+        sql = _removal_sql(conn, table)
+        assert "e.REEP_ID = p.REEP_ID AND LOWER(TRIM(e.GENDER)) = 'women'" in sql, table
+    sql = _removal_sql(conn, "REDIRECTS")
+    assert "e.REEP_ID = p.FROM_ID" in sql and "e.REEP_ID = p.TO_ID" in sql
+
+
+def test_stamp_order_is_numeric():
+    conn = landing_conn()
+    commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    sql = _removal_sql(conn, "BRIDGES")
+    order = ("SPLIT_PART({c}, '.', 1) || '.' || LPAD(SPLIT_PART({c}, '.', 2), 10, '0')")
+    assert f"{order.format(c='r.REMOVED_IN_RELEASE')} > {order.format(c='t.FIRST_RELEASE')}" in sql
+
+
+@pytest.mark.parametrize("bad", ["x", "2026-11-23", "2026-11-23.1'; DROP", "../2026-11-23.1"])
+def test_i6_stamp_must_look_like_a_stamp(bad):
+    rel = Release(bad, RELEASE.generated_at, "abc", {})
+    with pytest.raises(ValueError):
+        archive_and_land(Conn(), rel, {"bridges.csv.gz": Path("/d/b")}, LOAD_ID)
+    with pytest.raises(ValueError):
+        commit_release(landing_conn(), rel, LOAD_ID, run_id=1)
+
+
+def test_rollback_failure_does_not_mask_original_error():
+    conn = landing_conn(fail_on=r"^INSERT INTO \S+\.RELEASES |^ROLLBACK")
+    with pytest.raises(RuntimeError, match="boom INSERT"):
+        commit_release(conn, RELEASE, LOAD_ID, run_id=1)

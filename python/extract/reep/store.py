@@ -18,6 +18,7 @@ SCHEMA = "CAFC_DB.REEP_RAW"
 STAGE = f"@{SCHEMA}.RELEASE_FILES"
 WOMEN = "women"
 
+_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.\d+$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
@@ -42,7 +43,8 @@ class TableSpec:
 
     columns: the CSV columns, in file order.
     key: the natural key (a subset of columns) that identifies a row.
-    gendered: rows carry REEP_ID and follow their entity's gender filter.
+    women_cols: columns holding a reep_id; a row is dropped from landing (and
+        exempt from removals) when any of them is a women entity in this load.
     hashed: raw table also stores ROW_HASH over the non-key columns, and a
         changed hash makes a new row (entities only).
     """
@@ -50,7 +52,7 @@ class TableSpec:
     file: str
     columns: tuple[str, ...]
     key: tuple[str, ...]
-    gendered: bool = True
+    women_cols: tuple[str, ...] = ("REEP_ID",)
     hashed: bool = False
 
     @property
@@ -69,12 +71,12 @@ class TableSpec:
 SPECS = (
     TableSpec("ENTITIES", "entities.csv.gz",
               ("REEP_ID", "ENTITY_TYPE", "CANONICAL_NAME", "GENDER", "COUNTRY"),
-              key=("REEP_ID",), gendered=False, hashed=True),
+              key=("REEP_ID",), hashed=True),
     TableSpec("BRIDGES", "bridges.csv.gz",
               ("REEP_ID", "PROVIDER", "NAMESPACE", "EXTERNAL_ID", "ENTITY_TYPE"),
               key=("REEP_ID", "PROVIDER", "NAMESPACE", "EXTERNAL_ID")),
     TableSpec("REDIRECTS", "redirects.csv.gz", ("FROM_ID", "TO_ID"),
-              key=("FROM_ID", "TO_ID"), gendered=False),
+              key=("FROM_ID", "TO_ID"), women_cols=("FROM_ID", "TO_ID")),
     TableSpec("PROVIDER_ALIASES", "provider_aliases.csv.gz",
               ("REEP_ID", "ALIAS", "ALIAS_KIND"),
               key=("REEP_ID", "ALIAS", "ALIAS_KIND")),
@@ -94,6 +96,12 @@ def _check_load_id(load_id: str) -> str:
     return load_id
 
 
+def _check_stamp(stamp: str) -> str:
+    if not _STAMP_RE.match(stamp):
+        raise ValueError(f"release stamp must look like 2026-11-23.1, got {stamp!r}")
+    return stamp
+
+
 def _execute(conn, sql: str) -> int:
     with conn.cursor() as cur:
         cur.execute(sql)
@@ -111,9 +119,10 @@ def _fetch_one(conn, sql: str):
 def archive_and_land(conn, release: Release, paths: dict[str, Path], load_id: str) -> None:
     """PUT every downloaded file to the stage, then COPY the CSVs into landing."""
     _check_load_id(load_id)
+    _check_stamp(release.stamp)
     stage_dir = f"{STAGE}/{release.stamp}/"
     for name, path in paths.items():
-        _execute(conn, f"PUT {_lit('file://' + str(path))} {stage_dir} AUTO_COMPRESS=FALSE")
+        _execute(conn, f"PUT {_lit('file://' + str(path))} {stage_dir} AUTO_COMPRESS=FALSE OVERWRITE=TRUE")
     for spec in SPECS:
         if spec.file not in paths:
             continue
@@ -124,7 +133,11 @@ def archive_and_land(conn, release: Release, paths: dict[str, Path], load_id: st
             f"COPY INTO {spec.landing} ({cols}, LOAD_ID) "
             f"FROM (SELECT {selects}, {_lit(load_id)} FROM {stage_dir}{spec.file}) "
             "FILE_FORMAT = (TYPE = CSV COMPRESSION = GZIP SKIP_HEADER = 1 "
-            "FIELD_OPTIONALLY_ENCLOSED_BY = '\"')",
+            "FIELD_OPTIONALLY_ENCLOSED_BY = '\"') "
+            # FORCE: landing is keyed by LOAD_ID and cleared each load, and a COPY that
+            # silently skipped an already-loaded file would land 0 rows and read as
+            # "everything removed".
+            "FORCE = TRUE",
         )
 
 
@@ -147,6 +160,19 @@ def _row_hash(spec: TableSpec, alias: str) -> str:
     return f"SHA2(CONCAT_WS('|', {parts}), 256)"
 
 
+def _is_women(col: str) -> str:
+    return f"LOWER(TRIM({col})) = {_lit(WOMEN)}"
+
+
+def _women_exists(spec: TableSpec, alias: str, load_id: str) -> str:
+    """SQL: this row refers to a women entity landed by this load."""
+    return " OR ".join(
+        f"EXISTS (SELECT 1 FROM {_ENTITIES.landing} e WHERE e.LOAD_ID = {_lit(load_id)} "
+        f"AND e.REEP_ID = {alias}.{c} AND {_is_women('e.GENDER')})"
+        for c in spec.women_cols
+    )
+
+
 def _landing_sql(spec: TableSpec, load_id: str) -> str:
     """This load's rows, de-duplicated, with the women filter applied."""
     cols = ", ".join(f"s.{c}" for c in spec.columns)
@@ -154,19 +180,20 @@ def _landing_sql(spec: TableSpec, load_id: str) -> str:
         cols += f", {_row_hash(spec, 's')} AS ROW_HASH"
     where = f"s.LOAD_ID = {_lit(load_id)}"
     if spec.hashed:  # the entity table itself
-        where += f" AND COALESCE(s.GENDER, '') <> {_lit(WOMEN)}"
-    elif spec.gendered:
-        where += (
-            f" AND NOT EXISTS (SELECT 1 FROM {_ENTITIES.landing} e "
-            f"WHERE e.LOAD_ID = {_lit(load_id)} AND e.REEP_ID = s.REEP_ID "
-            f"AND e.GENDER = {_lit(WOMEN)})"
-        )
+        where += f" AND COALESCE(LOWER(TRIM(s.GENDER)), '') <> {_lit(WOMEN)}"
+    else:
+        where += " AND NOT (" + _women_exists(spec, "s", load_id) + ")"
     return f"SELECT DISTINCT {cols} FROM {spec.landing} s WHERE {where}"
 
 
 def _key_object(spec: TableSpec, alias: str) -> str:
-    pairs = ", ".join(f"{_lit(c)}, {alias}.{c}" for c in spec.key)
+    pairs = ", ".join(f"{_lit(c)}, {alias}.{c}" for c in spec.match)
     return f"OBJECT_CONSTRUCT({pairs})"
+
+
+def _stamp_order(col: str) -> str:
+    """Sortable form of a stamp: '2026-11-23.10' must follow '2026-11-23.9'."""
+    return f"SPLIT_PART({col}, '.', 1) || '.' || LPAD(SPLIT_PART({col}, '.', 2), 10, '0')"
 
 
 def _present_sql(spec: TableSpec) -> str:
@@ -180,7 +207,7 @@ def _present_sql(spec: TableSpec) -> str:
         f"SELECT 1 FROM {SCHEMA}.REMOVALS r "
         f"WHERE r.TABLE_NAME = {_lit(spec.name)} "
         f"AND TO_JSON(r.ROW_KEY) = TO_JSON({_key_object(spec, 't')}) "
-        "AND r.REMOVED_IN_RELEASE > t.FIRST_RELEASE)"
+        f"AND {_stamp_order('r.REMOVED_IN_RELEASE')} > {_stamp_order('t.FIRST_RELEASE')})"
     )
 
 
@@ -201,14 +228,19 @@ def insert_new_sql(spec: TableSpec, stamp: str, load_id: str) -> str:
 
 
 def insert_removals_sql(spec: TableSpec, stamp: str, load_id: str) -> str:
-    """Currently-present keys that this release no longer carries."""
+    """Currently-present rows that this release no longer carries.
+
+    Entities are keyed by (REEP_ID, ROW_HASH): a changed entity removes its old
+    version. Rows of entities filtered out as women are skipped, not removed.
+    """
     return (
         f"INSERT INTO {SCHEMA}.REMOVALS (TABLE_NAME, ROW_KEY, REMOVED_IN_RELEASE) "
         f"SELECT {_lit(spec.name)}, {_key_object(spec, 'p')}, {_lit(stamp)} "
-        f"FROM (SELECT DISTINCT {', '.join(f't.{c}' for c in spec.key)} "
+        f"FROM (SELECT DISTINCT {', '.join(f't.{c}' for c in spec.match)} "
         f"FROM ({_present_sql(spec)}) t) p "
         f"WHERE NOT EXISTS (SELECT 1 FROM ({_landing_sql(spec, load_id)}) n "
-        f"WHERE {_same(spec.key, 'n', 'p')})"
+        f"WHERE {_same(spec.match, 'n', 'p')}) "
+        f"AND NOT ({_women_exists(spec, 'p', load_id)})"
     )
 
 
@@ -240,9 +272,13 @@ def commit_release(conn, release: Release, load_id: str, run_id: int,
     filter, so consecutive releases are compared like with like.
     """
     _check_load_id(load_id)
+    _check_stamp(release.stamp)
     try:
-        rows_bridges = _landing_count(conn, _BRIDGES, load_id)
-        rows_entities = _landing_count(conn, _ENTITIES, load_id)
+        counts = {spec.name: _landing_count(conn, spec, load_id) for spec in SPECS}
+        empty = [name for name, n in counts.items() if n == 0]
+        if empty:
+            raise GuardError(f"landing is empty for {', '.join(empty)}; refusing to commit")
+        rows_bridges, rows_entities = counts["BRIDGES"], counts["ENTITIES"]
         last = last_loaded_bridge_rows(conn)
         if last is not None and rows_bridges < min_ratio * last:
             raise GuardError(
@@ -260,7 +296,10 @@ def commit_release(conn, release: Release, load_id: str, run_id: int,
             _execute(conn, _insert_release_sql(release, run_id, rows_bridges, rows_entities))
             _execute(conn, "COMMIT")
         except Exception:
-            _execute(conn, "ROLLBACK")
+            try:
+                _execute(conn, "ROLLBACK")
+            except Exception:
+                log.exception("ROLLBACK failed for release %s", release.stamp)
             raise
     finally:
         _clear_landing(conn, load_id)
