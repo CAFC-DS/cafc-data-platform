@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-10-fmdb-pipeline-design.md` (and `2026-12-10-reep-crosswalk-design.md` for the `reep` stage).
 
-**Depends on:** the Reep plan (`docs/superpowers/plans/2026-12-10-reep-crosswalk.md`) Tasks 1–4 before Task 8 here; a loaded Reep release before Task 12 Step 5 (first identity apply).
+**Depends on:** the Reep plan (`docs/superpowers/plans/2026-12-10-reep-crosswalk.md`) Tasks 1–4 and 6 (photos module) before Task 8 here; a loaded Reep release before Task 12 Step 5 (first identity apply).
 
 ## Global Constraints
 
@@ -207,11 +207,12 @@
 
 **Interfaces:**
 - Consumes: Tasks 1–7; `python.extract.reep.load.run(conn, run_id=…)` from the Reep plan.
-- Produces: `STAGES = ["reep", "reference", "clubs", "kits", "persons", "players", "history", "appearances", "identity", "dbt"]`; `main(argv: list[str] | None = None, now: datetime | None = None) -> int` with `--stages a,b`, `--dry-run`, `--full`. `reference` calls `load_api_meta` then loads `coverage, continents, regions, countries, nations, nation_competitions, nation_player_appearances, club_competitions, formations, stadiums, officials`. `kits` calls `load_kits` with `FMDB_KITS_MAX_PER_RUN`; a kits failure doesn't gate anything. `dbt` selects `source:fmdb+ source:reep+`.
+- Produces: `STAGES = ["reep", "photos", "reference", "clubs", "kits", "persons", "players", "history", "appearances", "identity", "dbt"]`; `main(argv: list[str] | None = None, now: datetime | None = None) -> int` with `--stages a,b`, `--dry-run`, `--full`. `reference` calls `load_api_meta` then loads `coverage, continents, regions, countries, nations, nation_competitions, nation_player_appearances, club_competitions, formations, stadiums, officials`. `kits` calls `load_kits` with `FMDB_KITS_MAX_PER_RUN`; a kits failure doesn't gate anything. `dbt` selects `source:fmdb+ source:reep+ source:wikimedia+`. `photos` calls `python.extract.wikimedia.photos.run(conn, run_id=…)`; its failure gates nothing.
 
 - [ ] **Step 1: Write the failing tests** with fakes (pattern: `tests/test_impect_railway_sync.py`):
   - `test_each_stage_opens_own_run_row_by_token`.
   - `test_reep_failure_does_not_stop_later_stages` (exit 1 at the end, players still loaded).
+  - `test_photos_failure_gates_nothing`.
   - `test_players_failure_skips_identity_but_runs_dbt`.
   - `test_dbt_skipped_when_no_load_stage_committed`.
   - `test_exit_zero_when_all_ok_and_guard_skip_counts_as_ok` (`SKIPPED_GUARD`).
@@ -227,7 +228,7 @@
 **Files:**
 - Create: `Dockerfile.fmdb`, `python/extract/fmdb/requirements.txt`, `docs/fmdb-sync-runbook.md`
 
-- [ ] **Step 1: Write `Dockerfile.fmdb`** from `Dockerfile.impect`: same base and dbt pins; copies `python/__init__.py`, `python/_snowflake.py`, `python/dbt_runner.py`, `python/identity/`, `python/extract/__init__.py`, `python/extract/fmdb/`, `python/extract/reep/`, `dbt/`; `ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt`; `CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]`; header comment with cron `0 6 * * 1` and variables.
+- [ ] **Step 1: Write `Dockerfile.fmdb`** from `Dockerfile.impect`: same base and dbt pins; copies `python/__init__.py`, `python/_snowflake.py`, `python/dbt_runner.py`, `python/identity/`, `python/extract/__init__.py`, `python/extract/fmdb/`, `python/extract/reep/`, `python/extract/wikimedia/`, `dbt/`; `ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt`; `CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]`; header comment with cron `0 6 * * 1` and variables.
 - [ ] **Step 2: Build locally** — `docker build -f Dockerfile.fmdb -t fmdb-sync .` → success; `docker run --rm fmdb-sync python -m python.extract.fmdb.railway_sync --help` → usage printed.
 - [ ] **Step 3: Write the runbook:** stages, variables (`FMDB_API_KEY`, `SNOWFLAKE_*`, `FMDB_KITS_MAX_PER_RUN`, `FMDB_MIN_ROW_RATIO`, `FMDB_IDENTITY_MAX_NEW_LINKS`, `FMDB_RAW_SCHEMA`), running one stage by hand, the first-run procedure (Task 12), how to read `LOADS`/`SEEN`, how to review identity candidates.
 - [ ] **Step 4: Commit** — `git commit -m "FMDB: Docker image and runbook"`.

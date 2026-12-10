@@ -137,6 +137,9 @@ token in `NOTES`, never `MAX(RUN_ID)`):
 1. `reep`: run the Reep loader (`python.extract.reep.load.run`, built first under
    its own plan). A failure here doesn't stop later stages; linking just skips the
    Reep route that week.
+1b. `photos`: Wikimedia photo references for CAFC players
+   (`python.extract.wikimedia.photos.run`, specified in the Reep design). Failure
+   gates nothing.
 2. `reference`: `status` and `openapi` (stored in `API_SPECS` when its hash
    changes, so API changes are visible), `coverage`, `continents`, `regions`,
    `countries`, `nations`, `nationsCompetitions`, `nationPlayerAppearances`,
@@ -151,7 +154,7 @@ token in `NOTES`, never `MAX(RUN_ID)`):
 7. `appearances`: `playerAppearances` for the current and previous season
    weekly; full history once on the first run (`--full`).
 8. `identity`: link new FMDB players to CAFC ids (below).
-9. `dbt`: `dbt build --target prod --select source:fmdb+ source:reep+`.
+9. `dbt`: `dbt build --target prod --select source:fmdb+ source:reep+ source:wikimedia+`.
 
 `--stages`, `--dry-run` and `--full` work as in `impect-sync`. A gate: if
 `players` fails, `identity` is skipped; `dbt` still runs if any load stage

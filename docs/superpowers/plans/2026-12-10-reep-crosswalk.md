@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Load each weekly Reep release (football id crosswalk) into `CAFC_DB.REEP_RAW` with change-only history, and expose CAFC player → provider ids in dbt.
+**Goal:** Load each weekly Reep release (football id crosswalk) into `CAFC_DB.REEP_RAW` with change-only history, expose CAFC player → provider ids in dbt, and store free Wikimedia Commons photo references (file, photographer, licence) for CAFC players with a Wikidata id.
 
 **Architecture:** A small Python module `python/extract/reep/` discovers the latest release, downloads and checksum-verifies the gz files, archives them to an internal stage, lands them in transient tables, filters out women's entities, and in one transaction appends new rows and removal rows. dbt staging builds current views and provider-id lookups. It runs alone from the CLI and as the first stage of `fmdb-sync` (wired in the FMDB plan).
 
@@ -15,7 +15,8 @@
 - Database `CAFC_DB`, schema `REEP_RAW`; staging schema `REEP_RAW_STAGING` (prod target).
 - Raw history is never dropped or truncated: no `DROP`, `TRUNCATE`, `DELETE` or `UPDATE` on `REEP_RAW` tables other than transient `_LANDING_*` tables and `RELEASES.STATUS`.
 - Manifest URL: `https://data.reep.football/releases/latest.json`; file URL = `https://data.reep.football/` + `files[<name>].key`.
-- Files loaded: `entities.csv.gz`, `bridges.csv.gz`, `redirects.csv.gz`, `provider_aliases.csv.gz`; `LICENSE.txt` archived only.
+- Files loaded: `entities.csv.gz`, `bridges.csv.gz`, `redirects.csv.gz`, `provider_aliases.csv.gz`, `overlay_links.csv.gz`; `LICENSE.txt` archived only.
+- Photos: schema `CAFC_DB.WIKIMEDIA_RAW`; Wikidata SPARQL batches of 400 QIDs, Commons API batches of 50 titles, 1 request/s each; User-Agent `cafc-data-platform/1.0 (internal data pipeline)` with no personal contact details; image files are not downloaded.
 - Women's entities (`entities.gender = 'women'`) never pass landing. Blank gender is kept.
 - Row-count guard: fail without committing if landing `bridges` < 0.9 × last loaded release's `ROWS_BRIDGES`.
 - Connections are autocommit; DDL, `PUT`, `COPY` and temp tables run before `BEGIN`; one explicit `BEGIN … COMMIT` per release.
@@ -30,6 +31,7 @@
 - A release that is much smaller than the last (Reep pipeline fault) → guard fails before `BEGIN`. Test in Task 3.
 - A Reep id redirected (merged) to another → current views follow `REDIRECTS` to the surviving id. Test in Task 5 (dbt).
 - A CAFC player that maps to two Reep players, or a Reep player with two Transfermarkt ids → no row / null column, never a guess. Test in Task 5 (dbt).
+- A Commons file deleted or renamed after we stored it, or a Wikidata image swapped → a removal row and the new pair; the photo model shows only current pairs. Test in Task 6.
 
 ---
 
@@ -40,7 +42,7 @@
 - Test: `tests/test_reep_ddl.py`
 
 **Interfaces:**
-- Produces: schema `CAFC_DB.REEP_RAW` with tables `RELEASES`, `ENTITIES`, `BRIDGES`, `REDIRECTS`, `PROVIDER_ALIASES`, `REMOVALS` (columns exactly as the spec's raw layout table), transient `_LANDING_ENTITIES`, `_LANDING_BRIDGES`, `_LANDING_REDIRECTS`, `_LANDING_PROVIDER_ALIASES` (file columns + `LOAD_ID VARCHAR`), stage `@CAFC_DB.REEP_RAW.RELEASE_FILES`.
+- Produces: schema `CAFC_DB.REEP_RAW` with tables `RELEASES`, `ENTITIES`, `BRIDGES`, `REDIRECTS`, `PROVIDER_ALIASES`, `OVERLAY_LINKS`, `REMOVALS` (columns exactly as the spec's raw layout table), transient `_LANDING_ENTITIES`, `_LANDING_BRIDGES`, `_LANDING_REDIRECTS`, `_LANDING_PROVIDER_ALIASES`, `_LANDING_OVERLAY_LINKS` (file columns + `LOAD_ID VARCHAR`), stage `@CAFC_DB.REEP_RAW.RELEASE_FILES`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -48,11 +50,11 @@
 DDL = (ROOT / "snowflake/ddl/20261210_reep_raw.sql").read_text()
 
 def test_tables_declared():
-    for t in ("RELEASES", "ENTITIES", "BRIDGES", "REDIRECTS", "PROVIDER_ALIASES", "REMOVALS"):
+    for t in ("RELEASES", "ENTITIES", "BRIDGES", "REDIRECTS", "PROVIDER_ALIASES", "OVERLAY_LINKS", "REMOVALS"):
         assert f"CREATE TABLE IF NOT EXISTS CAFC_DB.REEP_RAW.{t}" in DDL
 
 def test_landing_tables_are_transient():
-    for t in ("ENTITIES", "BRIDGES", "REDIRECTS", "PROVIDER_ALIASES"):
+    for t in ("ENTITIES", "BRIDGES", "REDIRECTS", "PROVIDER_ALIASES", "OVERLAY_LINKS"):
         assert f"CREATE TRANSIENT TABLE IF NOT EXISTS CAFC_DB.REEP_RAW._LANDING_{t}" in DDL
 
 def test_stage_declared():
@@ -113,7 +115,7 @@ def test_no_destructive_statements():
   - `test_no_delete_or_update_on_raw_tables`: no recorded statement matches `(DELETE|UPDATE|TRUNCATE).*REEP_RAW\.(?!_LANDING)` except `UPDATE … RELEASES SET STATUS`.
   - `test_first_release_has_no_guard`: `last_loaded_bridge_rows` → `None` → no `GuardError`.
 - [ ] **Step 2: Run to verify they fail.**
-- [ ] **Step 3: Implement.** New rows = landing rows anti-joined to existing rows on the natural key (bridges: `reep_id, provider, namespace, external_id`; entities: `reep_id` + `ROW_HASH` = `SHA2` of the other columns; redirects: `from_id, to_id`; aliases: all columns). Removals = rows in the latest state not in landing and not already removed since they last appeared. Landing rows for the `LOAD_ID` are deleted after `COMMIT`; on any exception `ROLLBACK` and re-raise.
+- [ ] **Step 3: Implement.** New rows = landing rows anti-joined to existing rows on the natural key (bridges: `reep_id, provider, namespace, external_id`; entities: `reep_id` + `ROW_HASH` = `SHA2` of the other columns; redirects: `from_id, to_id`; overlay links: `reep_id, qid`; aliases: all columns). Removals = rows in the latest state not in landing and not already removed since they last appeared. Landing rows for the `LOAD_ID` are deleted after `COMMIT`; on any exception `ROLLBACK` and re-raise.
 - [ ] **Step 4: Run to verify they pass.**
 - [ ] **Step 5: Commit** — `git commit -m "Reep: land, filter, guard and commit a release"`.
 
@@ -151,14 +153,44 @@ def test_no_destructive_statements():
 - [ ] **Step 3: Compile** — `cd dbt && dbt compile --select tag:reep` (dev profile, `DBT_DEV_SCHEMA=DEV_HUMARJI`). Expected: success.
 - [ ] **Step 4: Commit** — `git commit -m "Reep: dbt staging and provider-id models"`.
 
-### Task 6: Production rollout (gated)
+### Task 6: Wikimedia photo references
+
+**Files:**
+- Create: `snowflake/ddl/20261210_wikimedia_raw.sql`, `python/extract/wikimedia/__init__.py`, `python/extract/wikimedia/photos.py`
+- Test: `tests/test_wikimedia_photos.py`, `tests/test_wikimedia_ddl.py`
+
+**Interfaces:**
+- Consumes: `int_reep__cafc_player_ids` (Task 5), `REEP_RAW.OVERLAY_LINKS` (Task 3).
+- Produces:
+  - DDL: `WIKIMEDIA_RAW.ENTITY_IMAGES`, `ENTITY_IMAGE_REMOVALS`, `COMMONS_FILES` (columns as the spec), additive only.
+  - `p18_images(session, qids: list[str], batch: int = 400, sleep=time.sleep) -> dict[str, list[str]]` (QID → file names, URL-decoded, without the `File:` prefix).
+  - `commons_metadata(session, file_names: list[str], batch: int = 50, sleep=time.sleep) -> dict[str, dict]` (file name → imageinfo dict incl. `extmetadata`, `url`, `width`, `height`, `mime`; missing files map to `{"missing": True}`).
+  - `run(conn=None, run_id: int | None = None, dry_run: bool = False, session=None) -> dict` → `{"qids": int, "with_image": int, "new_pairs": int, "removed_pairs": int, "files_refreshed": int}`; opens its own `INGESTION_RUNS` row (`SOURCE_SYSTEM='WIKIMEDIA'`, uuid token) when `run_id` is None. CLI `python -m python.extract.wikimedia.photos [--dry-run]`.
+
+- [ ] **Step 1: Write the failing tests** with a fake session:
+  - `test_p18_batches_of_400_with_pause` (900 QIDs → 3 requests, 2 sleeps of ≥1 s).
+  - `test_p18_decodes_file_names` (`.../Special:FilePath/Miles%20Leaburn%202023.jpg` → `Miles Leaburn 2023.jpg`).
+  - `test_commons_batches_of_50_and_flags_missing`.
+  - `test_user_agent_has_no_email` (header matches `cafc-data-platform/1.0` and contains no `@`).
+  - `test_run_appends_only_new_pairs_and_writes_removals` (stored A→x, A→y; fetched A→x, A→z → one new pair A→z, one removal A→y) inside one `BEGIN … COMMIT`.
+  - `test_commons_refetch_only_new_or_older_than_90_days`.
+  - `test_skips_when_reep_model_missing` (returns `{"qids": 0, …}` and logs, no error).
+  - DDL test: tables declared with `CREATE TABLE IF NOT EXISTS CAFC_DB.WIKIMEDIA_RAW.<T>`; no `DROP|TRUNCATE`.
+- [ ] **Step 2: Run to verify they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run to verify they pass.**
+- [ ] **Step 5: dbt models** `dbt/models/staging/wikimedia/` (`_sources.yml`, `_models.yml`, `stg_wikimedia__commons_files.sql`, `int_cafc_player_photos.sql`; `+schema: WIKIMEDIA_RAW_STAGING`, tag `reep`) with the spec's columns, `credit_line`, newest-photo rule and tests (unique `cafc_player_id`; `license_short_name` not null; `accepted_values`-style test that the licence matches `^(CC0|CC BY|CC BY-SA|Public domain|GFDL)`). `dbt compile --select tag:reep` → success.
+- [ ] **Step 6: Commit** — `git commit -m "Wikimedia: free player photo references from Wikidata and Commons"`.
+
+### Task 7: Production rollout (gated)
 
 - [ ] **Step 1: Ask the user** to approve applying `20261210_reep_raw.sql` to production Snowflake. Stop until they say yes.
-- [ ] **Step 2: Apply the DDL** as `DEV_ROLE`; confirm with `SHOW TABLES IN SCHEMA CAFC_DB.REEP_RAW` (6 tables + 4 landing).
+- [ ] **Step 2: Apply the DDL** as `DEV_ROLE`; confirm with `SHOW TABLES IN SCHEMA CAFC_DB.REEP_RAW` (7 tables + 5 landing).
 - [ ] **Step 3: Dry run** — `python -m python.extract.reep.load --dry-run`. Expected: stamp printed, ~11.2M bridge rows, ~2.06M entities.
 - [ ] **Step 4: Ask the user** to approve the first load. Then run `python -m python.extract.reep.load`. Expected: `LOADED`, `new_bridges` ≈ 11M minus women's rows.
 - [ ] **Step 5: Re-run** the loader. Expected: `UP_TO_DATE`, no new rows.
 - [ ] **Step 6: Build dbt in dev** — `dbt build --select tag:reep` with `DBT_DEV_SCHEMA=DEV_HUMARJI`. Expected: tests pass; `select count(*) from int_reep__cafc_player_ids` ≈ 98,000 and `count(transfermarkt_id)` ≈ 97,000 (measured 98,658 / 97,409).
-- [ ] **Step 7: Add the runbook section** `docs/reep-runbook.md` (what it loads, CLI, how to re-run a stamp, licence note). Commit.
+- [ ] **Step 7: Ask the user** to approve the `WIKIMEDIA_RAW` DDL and the first photo run; apply, then `python -m python.extract.wikimedia.photos`. Expected: ~59,600 QIDs checked, ~23,000 with an image; `dbt build --select tag:reep` in dev, `select count(*) from int_cafc_player_photos` ≈ 23,000.
+- [ ] **Step 8: Add the runbook** `docs/reep-runbook.md` (what Reep and the photo step load, CLI, how to re-run a stamp, licence and credit rules for showing photos). Commit.
 
-Scheduling is done by the FMDB plan's `reep` stage in `fmdb-sync`.
+Scheduling is done by the FMDB plan's `reep` and `photos` stages in `fmdb-sync`.
