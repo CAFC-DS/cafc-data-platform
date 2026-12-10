@@ -41,6 +41,7 @@ Usage:
     python load_match_events.py --all-iterations --dry-run
 """
 import argparse
+import uuid
 import sys
 import time
 
@@ -70,14 +71,20 @@ _VARIANT_FIELDS = {
 
 
 def _open_run(cur, triggered_by: str) -> int:
+    """Insert a RUNNING INGESTION_RUNS row and return its RUN_ID.
+
+    The row is found again by a unique token in NOTES: SELECT MAX(RUN_ID)
+    returns another process's row when runs start at the same moment.
+    """
+    token = f"impect match events extractor run {uuid.uuid4()}"
     cur.execute(
         """
         INSERT INTO CAFC_DB.CORE.INGESTION_RUNS (SOURCE_SYSTEM, TRIGGERED_BY, NOTES)
         VALUES (%(src)s, %(by)s, %(notes)s)
         """,
-        {"src": "IMPECT", "by": triggered_by, "notes": "impect match events extractor run"},
+        {"src": "IMPECT", "by": triggered_by, "notes": token},
     )
-    cur.execute("SELECT MAX(RUN_ID) FROM CAFC_DB.CORE.INGESTION_RUNS")
+    cur.execute("SELECT RUN_ID FROM CAFC_DB.CORE.INGESTION_RUNS WHERE NOTES = %(token)s", {"token": token})
     return int(cur.fetchone()[0])
 
 

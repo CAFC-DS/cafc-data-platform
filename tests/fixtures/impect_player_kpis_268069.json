@@ -1,0 +1,140 @@
+{
+ "player": {
+  "data": {
+   "matchId": 268069,
+   "squadHome": {
+    "id": 2164,
+    "players": [
+     {
+      "id": 5632,
+      "position": "DEFENSE_MIDFIELD",
+      "playDuration": 4410.079,
+      "matchShare": 0.7808902,
+      "kpis": [
+       {
+        "kpiId": 0,
+        "value": 31.9
+       },
+       {
+        "kpiId": 1,
+        "value": 15.0
+       },
+       {
+        "kpiId": 2,
+        "value": 5.6
+       }
+      ]
+     },
+     {
+      "id": 6415,
+      "position": "CENTRAL_MIDFIELD",
+      "playDuration": 896.793,
+      "matchShare": 0.15879463,
+      "kpis": [
+       {
+        "kpiId": 0,
+        "value": 9.0
+       },
+       {
+        "kpiId": 1,
+        "value": 3.0
+       },
+       {
+        "kpiId": 2,
+        "value": 5.0
+       }
+      ]
+     }
+    ]
+   },
+   "squadAway": {
+    "id": 959,
+    "players": [
+     {
+      "id": 6248,
+      "position": "DEFENSE_MIDFIELD",
+      "playDuration": 5647.502,
+      "matchShare": 1.0,
+      "kpis": [
+       {
+        "kpiId": 0,
+        "value": 12.9
+       },
+       {
+        "kpiId": 1,
+        "value": 8.0
+       },
+       {
+        "kpiId": 2,
+        "value": 1.2
+       }
+      ]
+     },
+     {
+      "id": 25012,
+      "position": "CENTRAL_DEFENDER",
+      "playDuration": 5647.502,
+      "matchShare": 1.0,
+      "kpis": [
+       {
+        "kpiId": 0,
+        "value": 26.5
+       },
+       {
+        "kpiId": 1,
+        "value": 15.0
+       },
+       {
+        "kpiId": 2,
+        "value": 0.5
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "status": 200,
+  "message": "MATCHSUMS_PLAYERS_FROM_MATCH_READ"
+ },
+ "squad": {
+  "data": {
+   "matchId": 268069,
+   "squadHome": {
+    "id": 2164,
+    "kpis": [
+     {
+      "kpiId": 0,
+      "value": 343.34
+     },
+     {
+      "kpiId": 1,
+      "value": 183.0
+     },
+     {
+      "kpiId": 2,
+      "value": 51.04
+     }
+    ]
+   },
+   "squadAway": {
+    "id": 959,
+    "kpis": [
+     {
+      "kpiId": 0,
+      "value": 272.39
+     },
+     {
+      "kpiId": 1,
+      "value": 155.0
+     },
+     {
+      "kpiId": 2,
+      "value": 32.12
+     }
+    ]
+   }
+  },
+  "status": 200,
+  "message": "MATCHSUMS_SQUADS_FROM_MATCH_READ"
+ }
+}

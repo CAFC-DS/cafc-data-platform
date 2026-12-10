@@ -14,6 +14,7 @@ Three raw data sources exist in `CAFC_DB`, at three different levels of
 | Source | Table(s) | Ready to query with plain SQL? | Real depth |
 |---|---|---|---|
 | Impect match events | `CAFC_DB.IMPECT_RAW.EVENTS` | **Yes** — fully typed columns | 2021/22 season onward, most competitions (see below) |
+| Impect match KPIs | `CAFC_DB.IMPECT_RAW.MATCH_PLAYER_KPIS` / `.MATCH_SQUAD_KPIS` | **Yes** — long format (one row per player, position and KPI) | Every in-scope league from December 2026; the Championship's older history stays in `CHAMPIONSHIP_PLAYER_KPIS` (`stg_impect__match_player_kpis` unions the two) |
 | DVMS (Opta + Second Spectrum) | `CAFC_DB.DVMS_RAW.FIXTURES` / `.ASSETS` / `.POSITIONAL_STAGE` | **No** — raw XML/CSV/JSONL, needs parsing | 2025/26 season only (Championship) |
 | SkillCorner physical data | `CAFC_DB.SKILLCORNER_RAW.PHYSICAL_SUMMARY` | **Yes** — flat columns | 2024/25 + 2025/26 (Championship, League One), plus partial European coverage |
 
@@ -22,6 +23,10 @@ There is also a separate, older, ungoverned database — `CAFC_TEST_ANALYSIS`
 `set-piece-report`, etc.) actually reads from today. It is not part of this
 platform and is not documented here except where it matters for context (see
 "A note on `CAFC_TEST_ANALYSIS`" at the end).
+
+IMPECT tables are kept current by the Railway service `impect-sync` on Sunday,
+Wednesday and Thursday mornings (UTC), including re-downloads of matches IMPECT
+recalculates; see `docs/impect-sync-runbook.md`.
 
 ## Connecting to Snowflake
 

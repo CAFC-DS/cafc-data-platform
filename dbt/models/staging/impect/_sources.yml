@@ -138,6 +138,11 @@ sources:
                   arguments:
                     to: source('impect', 'ITERATIONS')
                     field: ID
+                  config:
+                    # IMPECT stops listing some iterations (2324, Promotion League 25/26:
+                    # 306 matches, 2026-12-09); staging inner-joins ITERATIONS, so those
+                    # matches drop out. A warning, so they can't block the CORE build.
+                    severity: warn
           - name: HOMESQUADID
           - name: AWAYSQUADID
           - name: SCHEDULEDDATE
@@ -201,6 +206,27 @@ sources:
           - name: KPIID
             description: "FK to KPI definitions (will be a dbt seed in dbt/seeds/kpi_definitions.csv)."
           - name: VALUE
+
+      - name: MATCH_PLAYER_KPIS
+        description: "Per-match per-player KPI values for every in-scope league, loaded by the impect-sync service (snowflake/ddl/20261210_impect_sync.sql). Same column names as CHAMPIONSHIP_PLAYER_KPIS plus INGESTION_RUN_ID and LOADED_AT."
+        columns:
+          - name: MATCHID
+            tests: [not_null]
+          - name: PLAYERID
+            tests: [not_null]
+          - name: KPIID
+            tests: [not_null]
+          - name: LOADED_AT
+
+      - name: MATCH_SQUAD_KPIS
+        description: "Per-match per-squad KPI values for every in-scope league, loaded by the impect-sync service."
+        columns:
+          - name: MATCHID
+            tests: [not_null]
+          - name: SQUADID
+            tests: [not_null]
+          - name: KPIID
+            tests: [not_null]
 
       - name: CHAMPIONSHIP_SQUAD_KPIS
         description: "Per-match per-squad KPI values. Aggregated counterpart to CHAMPIONSHIP_PLAYER_KPIS."
