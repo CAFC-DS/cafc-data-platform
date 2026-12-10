@@ -39,7 +39,7 @@ Pipeline first. How the app shows it is a later piece of work.
 - Changing data-scoring to use FMDB.
 - Minting CAFC player ids from FMDB.
 - A CAFC id for coaches or clubs. Clubs and staff are linked in dbt only.
-- Officials, stadiums, formations, kits, nation appearances (not loaded; easy to add).
+- Player photos and club badges: FMDB has neither (only a numeric `genericLogoId`), and Reep has no images.
 
 ## Anti-goals
 
@@ -68,7 +68,15 @@ Pipeline first. How the app shows it is a later piece of work.
 | `clubsCompetitions` | small | `gameType` | Tier, GBE band, reputation, rules. |
 | `playerAppearances` | 1,130,317 | list endpoint, `season` and `updated` filters | One row per player, season and competition: apps, minutes, goals, plus per-match list. Paged like `players`, not fetched per player. |
 | `historicalValues` | ~504,000 | list endpoint, `updated` filter | One row per player: FMDB's own dated CA/PA history (back to 2011 for some). Paged, not per player; `updatedMajorThan=<epoch ms>` returned 7,949 rows for the last week. |
-| `nations`, `countries`, `regions`, `continents`, `coverage`, `status` | small | | Reference data. |
+| `nationsCompetitions` | 208 | `gameType` | International competitions. |
+| `nationPlayerAppearances` | 460 | `gameType` | Caps per nation and period, with a `players` list (apps, minutes, goals, CA/PA). |
+| `officials` | 6,964 | via their competitions | Referees: category, FIFA/continental status, ratings, competitions. |
+| `stadiums` | 51,512 | none | Capacity, location, pitch, ownership. |
+| `formations` | 72 | none | Formation definitions used by persons' preferred formations. |
+| `coverage` | 460 | `gameType` | Counts of competitions, clubs, players, persons per nation. |
+| `nations`, `countries`, `regions`, `continents` | small | | Reference data. |
+| `status`, `openapi` | 1 each | | API health/version, and the API's own spec (1.2 MB). |
+| `kit/{key}.svg` | ~16 images per club | via clubs | SVG of a kit's shirt, shorts or socks. URLs sit in `clubs.kits` / nations' `kits`; ~5 kits per club. Colours are also plain fields on the club. |
 
 Player fields the user named, all present: `currentWage` (+min/max, in GBP/EUR/USD),
 `permanentClubContract` / `loanClubContract` (`dateTo`, `yearsLeft`, clauses),
@@ -129,9 +137,13 @@ token in `NOTES`, never `MAX(RUN_ID)`):
 1. `reep`: run the Reep loader (`python.extract.reep.load.run`, built first under
    its own plan). A failure here doesn't stop later stages; linking just skips the
    Reep route that week.
-2. `reference`: `status`, `coverage`, `continents`, `regions`, `countries`,
-   `nations`, `clubsCompetitions` (men's game types only).
+2. `reference`: `status` and `openapi` (stored in `API_SPECS` when its hash
+   changes, so API changes are visible), `coverage`, `continents`, `regions`,
+   `countries`, `nations`, `nationsCompetitions`, `nationPlayerAppearances`,
+   `clubsCompetitions` (men's game types only), `formations`, `stadiums`,
+   `officials` (minus those who only officiate women's competitions).
 3. `clubs`: all men's clubs.
+3b. `kits`: kit SVGs (below).
 4. `persons`: all persons, minus staff of women's clubs (see Women).
 5. `players`: all men (`sex=Male`). The big one.
 6. `history`: `historicalValues` updated since the stored watermark (minus a
@@ -167,7 +179,9 @@ Every record stored verbatim in `RECORD VARIANT`, so FMDB adding or renaming
 fields never breaks a load; dbt types them.
 
 Versioned entity tables, one per entity: `PLAYERS`, `PERSONS`, `CLUBS`,
-`CLUB_COMPETITIONS`, `NATIONS`, `COUNTRIES` (and the small reference tables):
+`CLUB_COMPETITIONS`, `NATION_COMPETITIONS`, `NATION_PLAYER_APPEARANCES`,
+`OFFICIALS`, `STADIUMS`, `FORMATIONS`, `COVERAGE`, `NATIONS`, `COUNTRIES`,
+`REGIONS`, `CONTINENTS`:
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -193,6 +207,19 @@ joining to the version tables. ~700k narrow rows a week.
 
 `PLAYER_APPEARANCES`: same versioned shape, id = FMDB's appearance id
 (`<player>-<season/competition>`).
+
+`API_SPECS`: `SPEC_HASH`, `API_VERSION`, `SPEC` (VARIANT), `LOADED_AT`; a row only when the spec changes.
+
+`KITS`: `KIT_KEY` (the encrypted key in the URL), `PART` (shirt/shorts/socks),
+`OWNER_TYPE` (club/nation), `OWNER_FMDB_ID`, `SVG` (VARCHAR), `LOAD_ID`,
+`LOADED_AT`. A key is fetched once; keys are content hashes, so a changed kit is
+a new key and the old image stays.
+
+**Kit images (my call).** All men's clubs would be ~1M SVGs, ~10 days at the
+rate limit. So the `kits` stage fetches only keys not yet in `KITS`, for clubs
+linked to our squads (`int_fmdb__club_squad_bridge`) and all nations, newest kit
+year first, capped at `FMDB_KITS_MAX_PER_RUN` (default 3,000, ~45 min). The backlog
+clears over a few weeks. Kit colours for every club come with the club record.
 
 `LOADS`: one row per entity pull: `LOAD_ID`, `ENTITY`, `INGESTION_RUN_ID`,
 `ROWS_FETCHED`, `ROWS_NEW_VERSION`, `WATERMARK` (history only), `STARTED_AT`,
@@ -220,6 +247,10 @@ commit (landing is scratch, not raw history).
   `basedClub` is a `Female` club (from the `clubs` stage, which runs first) are
   dropped. Persons with no club are kept in raw; staging shows them only if their
   latest `history` club is a men's club.
+- `nationsCompetitions`, `nationPlayerAppearances`, `coverage`: `gameTypeNot=Female`.
+- Officials: fetched unfiltered; at landing, officials whose `clubCompetitions`
+  are all women's competitions are dropped (officials with none listed are kept).
+- Stadiums, formations: no gender.
 - Staging filters again via `include_womens_competitions`.
 
 **Size**: the first players load is roughly 460k records at well under the 53 KB
@@ -291,7 +322,11 @@ over `FMDB_RAW`:
   (player, date, CA, PA).
 - `stg_fmdb__player_appearances`.
 - `stg_fmdb__clubs`, `stg_fmdb__club_finances`, `stg_fmdb__club_wage_history`,
-  `stg_fmdb__club_competitions`.
+  `stg_fmdb__club_competitions`, `stg_fmdb__club_kits` (kit colours and image
+  keys, joined to `KITS` where fetched).
+- `stg_fmdb__nation_competitions`, `stg_fmdb__nation_player_appearances`
+  (flattened to nation, period, player), `stg_fmdb__officials`,
+  `stg_fmdb__stadiums`, `stg_fmdb__formations`, `stg_fmdb__coverage`.
 - `stg_fmdb__persons` (job, wage, contract, qualification, coach GBE, coaching
   ratings) and `stg_fmdb__person_history`.
 - `int_fmdb__player_cafc`: FMDB player → CAFC player id from `PLAYER_IDENTITIES`.

@@ -49,6 +49,7 @@
   - `FmdbClient.get(path: str, params: dict | None = None) -> dict` (parsed JSON, `meta` + `data`)
   - `FmdbClient.iter_pages(path: str, params: dict | None = None) -> Iterator[list[dict]]` (`continuation=true`, follows `meta.continuationToken` until null)
   - `FmdbClient.count(path: str, params: dict | None = None) -> int` (`pageSize=1&includeFields=id`, returns `meta.numTotalRecords`)
+  - `FmdbClient.get_text(url: str) -> str` (same auth, rate limit and retries; for kit SVGs)
   - `redact(text: str, key: str) -> str`
 
 - [ ] **Step 1: Write the failing tests** with a fake session:
@@ -91,13 +92,13 @@
 
 **Interfaces:**
 - Produces:
-  - `@dataclass(frozen=True) Entity: name: str; endpoint: str; table: str; params: dict; mode: Literal["full", "incremental", "seasonal"]; exclude_womens_club_staff: bool = False`
-  - `ENTITIES: dict[str, Entity]` with: `continents`, `regions`, `countries`, `nations` (full, no filter); `club_competitions` (`clubsCompetitions`, `gameTypeNot=Female`); `clubs` (`gameTypeNot=Female`); `persons` (no API filter; `exclude_womens_club_staff=True`); `players` (`sex=Male`); `historical_values` (`historicalValues`, incremental, `type=players`); `player_appearances` (`playerAppearances`, seasonal).
+  - `@dataclass(frozen=True) Entity: name: str; endpoint: str; table: str; params: dict; mode: Literal["full", "incremental", "seasonal"]; exclude_womens_club_staff: bool = False; exclude_womens_only_officials: bool = False`
+  - `ENTITIES: dict[str, Entity]` with: `continents`, `regions`, `countries`, `nations` (full, no filter); `club_competitions` (`clubsCompetitions`, `gameTypeNot=Female`); `nation_competitions` (`nationsCompetitions`, `gameTypeNot=Female`); `nation_player_appearances` (`nationPlayerAppearances`, `gameTypeNot=Female`); `coverage` (`gameTypeNot=Female`); `officials` (no API filter; `exclude_womens_only_officials=True`); `stadiums`, `formations` (no filter); `clubs` (`gameTypeNot=Female`); `persons` (no API filter; `exclude_womens_club_staff=True`); `players` (`sex=Male`); `historical_values` (`historicalValues`, incremental, `type=players`); `player_appearances` (`playerAppearances`, seasonal).
   - `history_params(watermark_ms: int | None, overlap_ms: int = 86_400_000) -> dict` → `{}` if None, else `{"updatedMajorThan": str(watermark_ms - overlap_ms)}`.
   - `appearance_seasons(today: date) -> list[str]` → the current and previous season in both forms. A split season `Y/Y+1` becomes current on 1 July. 2026-06-30 → `["2025/2026", "2024/2025", "2026", "2025"]`; 2026-07-01 and 2026-12-10 → `["2026/2027", "2025/2026", "2026", "2025"]`.
-  - Tables: `PLAYERS`, `PERSONS`, `CLUBS`, `CLUB_COMPETITIONS`, `NATIONS`, `COUNTRIES`, `REGIONS`, `CONTINENTS`, `HISTORICAL_VALUES`, `PLAYER_APPEARANCES` (columns `FMDB_ID, RECORD_HASH, RECORD, FMDB_UPDATED_AT, LOAD_ID, INGESTION_RUN_ID, API_VERSION, LOADED_AT`), `SEEN (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH)`, `LOADS (LOAD_ID, ENTITY, INGESTION_RUN_ID, ROWS_FETCHED, ROWS_NEW_VERSION, WATERMARK, STARTED_AT, FINISHED_AT, STATUS)`, transient `_LANDING (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH, FMDB_UPDATED_AT, RECORD)`, stage `@FMDB_RAW.LANDING`.
+  - Tables: `PLAYERS`, `PERSONS`, `CLUBS`, `CLUB_COMPETITIONS`, `NATION_COMPETITIONS`, `NATION_PLAYER_APPEARANCES`, `OFFICIALS`, `STADIUMS`, `FORMATIONS`, `COVERAGE`, `NATIONS`, `COUNTRIES`, `REGIONS`, `CONTINENTS`, `HISTORICAL_VALUES`, `PLAYER_APPEARANCES` (columns `FMDB_ID, RECORD_HASH, RECORD, FMDB_UPDATED_AT, LOAD_ID, INGESTION_RUN_ID, API_VERSION, LOADED_AT`), `SEEN (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH)`, `API_SPECS (SPEC_HASH, API_VERSION, SPEC VARIANT, LOADED_AT)`, `KITS (KIT_KEY, PART, OWNER_TYPE, OWNER_FMDB_ID, SVG VARCHAR, LOAD_ID, LOADED_AT)`, `LOADS (LOAD_ID, ENTITY, INGESTION_RUN_ID, ROWS_FETCHED, ROWS_NEW_VERSION, WATERMARK, STARTED_AT, FINISHED_AT, STATUS)`, transient `_LANDING (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH, FMDB_UPDATED_AT, RECORD)`, stage `@FMDB_RAW.LANDING`.
 
-- [ ] **Step 1: Write the failing tests:** `players` has `sex=Male`; `persons` has no `sex` param and `exclude_womens_club_staff=True`; clubs/competitions have `gameTypeNot=Female`; `history_params(None) == {}`; `history_params(1_000_000_000_000)["updatedMajorThan"] == "999913600000"`; `appearance_seasons` for `date(2026, 6, 30)`, `date(2026, 7, 1)` and `date(2026, 12, 10)` as above; DDL declares each table with `CREATE TABLE IF NOT EXISTS CAFC_DB.FMDB_RAW.<T>`, `_LANDING` is `TRANSIENT`, and has no `DROP|TRUNCATE`.
+- [ ] **Step 1: Write the failing tests:** `players` has `sex=Male`; `persons` has no `sex` param and `exclude_womens_club_staff=True`; `officials` has `exclude_womens_only_officials=True`; clubs, club and nation competitions, nation appearances and coverage have `gameTypeNot=Female`; `ENTITIES` covers every FMDB data endpoint except `kit`, `status`, `openapi` (handled in Task 5); `history_params(None) == {}`; `history_params(1_000_000_000_000)["updatedMajorThan"] == "999913600000"`; `appearance_seasons` for `date(2026, 6, 30)`, `date(2026, 7, 1)` and `date(2026, 12, 10)` as above; DDL declares each table with `CREATE TABLE IF NOT EXISTS CAFC_DB.FMDB_RAW.<T>`, `_LANDING` is `TRANSIENT`, and has no `DROP|TRUNCATE`.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement** both files. DDL header in the style of `20261208_skillcorner_raw_v2.sql` (append-only, DEV_ROLE owns by creation).
 - [ ] **Step 4: Run to verify they pass.**
@@ -128,6 +129,7 @@
   - `test_rollback_on_error`: an error inside the transaction → `ROLLBACK` recorded, exception re-raised, no landing delete.
   - `test_commit_reads_only_its_load_id`: every landing read filters `LOAD_ID = %(load_id)s`.
   - `test_no_destructive_sql_on_raw`: no `DELETE|UPDATE|TRUNCATE` against versioned tables or `SEEN`.
+  - `test_womens_only_officials_excluded`: for an entity with `exclude_womens_only_officials`, landing rows whose every `RECORD:clubCompetitions[*].id` is a `Female` competition (latest `CLUB_COMPETITIONS`) are excluded; rows with an empty list are kept.
   - `test_womens_club_staff_excluded`: for an entity with `exclude_womens_club_staff`, the versioned and `SEEN` inserts exclude landing rows whose `RECORD:basedClub:id` is in the latest `CLUBS` versions with `RECORD:gameType = 'Female'`; rows with no `basedClub` are kept.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement.** Within one pull, dedupe landing by `FMDB_ID` (keep last). `FMDB_UPDATED_AT` = `TO_TIMESTAMP_NTZ(updated / 1000)`.
@@ -143,8 +145,10 @@
 **Interfaces:**
 - Consumes: Tasks 1, 3, 4.
 - Produces: `load_entity(client: FmdbClient, conn, schema: str, entity: Entity, run_id: int, api_version: str, dry_run: bool = False, full_history: bool = False, today: date | None = None) -> EntityResult`. Full entities: `iter_pages` → `Landing.write_page` → `commit_entity(full=True)`. `historical_values`: params from `history_params(last_watermark)` (all on `full_history`), watermark = max `updated` seen, `full=False`. `player_appearances`: one pull per season in `appearance_seasons(today)` (all seasons on `full_history`), `full=False`. Dry run: counts via `client.count`, writes nothing.
+  - `load_api_meta(client, conn, schema: str) -> str` — reads `status` (returns `apiVersion`) and `openapi`; inserts into `API_SPECS` only if the spec hash is new.
+  - `load_kits(client, conn, schema: str, run_id: int, max_per_run: int = 3000, dry_run: bool = False) -> int` — collects `svg` URLs from the latest `CLUBS` versions linked in `int_fmdb__club_squad_bridge` (skipped with a log line if that model doesn't exist yet) and all latest `NATIONS` versions, drops keys already in `KITS`, orders by kit `year` desc, fetches up to `max_per_run`, inserts in one transaction; returns rows inserted.
 
-- [ ] **Step 1: Write the failing tests** with fake client and fake store functions: full entity pages land then commit once; history uses `updatedMajorThan` from the stored watermark and records the new max; appearances pulls each season once; dry run calls only `count` and never `write_page`/`commit_entity`.
+- [ ] **Step 1: Write the failing tests** with fake client and fake store functions: `test_api_spec_stored_only_when_changed`; `test_kits_skip_known_keys_and_respect_cap` (5 new keys, cap 3 → 3 fetched, newest year first); `test_kits_skipped_without_bridge`; full entity pages land then commit once; history uses `updatedMajorThan` from the stored watermark and records the new max; appearances pulls each season once; dry run calls only `count` and never `write_page`/`commit_entity`.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run to verify they pass.**
@@ -203,7 +207,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 1–7; `python.extract.reep.load.run(conn, run_id=…)` from the Reep plan.
-- Produces: `STAGES = ["reep", "reference", "clubs", "persons", "players", "history", "appearances", "identity", "dbt"]`; `main(argv: list[str] | None = None, now: datetime | None = None) -> int` with `--stages a,b`, `--dry-run`, `--full`. `reference` loads `continents, regions, countries, nations, club_competitions` and reads `status.apiVersion`. `dbt` selects `source:fmdb+ source:reep+`.
+- Produces: `STAGES = ["reep", "reference", "clubs", "kits", "persons", "players", "history", "appearances", "identity", "dbt"]`; `main(argv: list[str] | None = None, now: datetime | None = None) -> int` with `--stages a,b`, `--dry-run`, `--full`. `reference` calls `load_api_meta` then loads `coverage, continents, regions, countries, nations, nation_competitions, nation_player_appearances, club_competitions, formations, stadiums, officials`. `kits` calls `load_kits` with `FMDB_KITS_MAX_PER_RUN`; a kits failure doesn't gate anything. `dbt` selects `source:fmdb+ source:reep+`.
 
 - [ ] **Step 1: Write the failing tests** with fakes (pattern: `tests/test_impect_railway_sync.py`):
   - `test_each_stage_opens_own_run_row_by_token`.
@@ -225,13 +229,13 @@
 
 - [ ] **Step 1: Write `Dockerfile.fmdb`** from `Dockerfile.impect`: same base and dbt pins; copies `python/__init__.py`, `python/_snowflake.py`, `python/dbt_runner.py`, `python/identity/`, `python/extract/__init__.py`, `python/extract/fmdb/`, `python/extract/reep/`, `dbt/`; `ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt`; `CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]`; header comment with cron `0 6 * * 1` and variables.
 - [ ] **Step 2: Build locally** — `docker build -f Dockerfile.fmdb -t fmdb-sync .` → success; `docker run --rm fmdb-sync python -m python.extract.fmdb.railway_sync --help` → usage printed.
-- [ ] **Step 3: Write the runbook:** stages, variables (`FMDB_API_KEY`, `SNOWFLAKE_*`, `FMDB_MIN_ROW_RATIO`, `FMDB_IDENTITY_MAX_NEW_LINKS`, `FMDB_RAW_SCHEMA`), running one stage by hand, the first-run procedure (Task 12), how to read `LOADS`/`SEEN`, how to review identity candidates.
+- [ ] **Step 3: Write the runbook:** stages, variables (`FMDB_API_KEY`, `SNOWFLAKE_*`, `FMDB_KITS_MAX_PER_RUN`, `FMDB_MIN_ROW_RATIO`, `FMDB_IDENTITY_MAX_NEW_LINKS`, `FMDB_RAW_SCHEMA`), running one stage by hand, the first-run procedure (Task 12), how to read `LOADS`/`SEEN`, how to review identity candidates.
 - [ ] **Step 4: Commit** — `git commit -m "FMDB: Docker image and runbook"`.
 
 ### Task 10: dbt staging
 
 **Files:**
-- Create under `dbt/models/staging/fmdb/`: `_sources.yml`, `_models.yml`, `stg_fmdb__player_versions.sql`, `stg_fmdb__players.sql`, `stg_fmdb__player_contracts.sql`, `stg_fmdb__player_injuries.sql`, `stg_fmdb__player_moves.sql`, `stg_fmdb__player_ca_pa_history.sql`, `stg_fmdb__player_appearances.sql`, `stg_fmdb__clubs.sql`, `stg_fmdb__club_finances.sql`, `stg_fmdb__club_wage_history.sql`, `stg_fmdb__club_competitions.sql`, `stg_fmdb__persons.sql`, `stg_fmdb__person_history.sql`, `int_fmdb__player_cafc.sql`, `int_fmdb__club_squad_bridge.sql`, `int_fmdb__person_coach_bridge.sql`
+- Create under `dbt/models/staging/fmdb/`: `_sources.yml`, `_models.yml`, `stg_fmdb__player_versions.sql`, `stg_fmdb__players.sql`, `stg_fmdb__player_contracts.sql`, `stg_fmdb__player_injuries.sql`, `stg_fmdb__player_moves.sql`, `stg_fmdb__player_ca_pa_history.sql`, `stg_fmdb__player_appearances.sql`, `stg_fmdb__clubs.sql`, `stg_fmdb__club_finances.sql`, `stg_fmdb__club_wage_history.sql`, `stg_fmdb__club_competitions.sql`, `stg_fmdb__club_kits.sql`, `stg_fmdb__nation_competitions.sql`, `stg_fmdb__nation_player_appearances.sql`, `stg_fmdb__officials.sql`, `stg_fmdb__stadiums.sql`, `stg_fmdb__formations.sql`, `stg_fmdb__coverage.sql`, `stg_fmdb__persons.sql`, `stg_fmdb__person_history.sql`, `int_fmdb__player_cafc.sql`, `int_fmdb__club_squad_bridge.sql`, `int_fmdb__person_coach_bridge.sql`
 - Modify: `dbt/dbt_project.yml` (`staging: fmdb: +schema: FMDB_RAW_STAGING`, `+tags: ['fmdb']`)
 
 **Interfaces:**
@@ -245,7 +249,7 @@
 ### Task 11: Dev rehearsal (gated)
 
 - [ ] **Step 1: Ask the user** to approve creating `CAFC_DB.FMDB_RAW_DEV_HUMARJI` (DDL from Task 3 with the schema swapped) for a rehearsal. Stop until yes.
-- [ ] **Step 2: Rehearse** with `FMDB_RAW_SCHEMA=FMDB_RAW_DEV_HUMARJI` (source `python/extract/impect/.env` in the main checkout, absolute key path; `FMDB_API_KEY` from `~/Desktop/data_scoring/.env`): `python -m python.extract.fmdb.railway_sync --stages reference,clubs,persons,players --full`. Record per entity: rows, run time, peak memory, compressed table size (`TABLE_STORAGE_METRICS`).
+- [ ] **Step 2: Rehearse** with `FMDB_RAW_SCHEMA=FMDB_RAW_DEV_HUMARJI` (source `python/extract/impect/.env` in the main checkout, absolute key path; `FMDB_API_KEY` from `~/Desktop/data_scoring/.env`): `python -m python.extract.fmdb.railway_sync --stages reference,clubs,kits,persons,players --full`. Record per entity: rows, run time, peak memory, compressed table size (`TABLE_STORAGE_METRICS`).
 - [ ] **Step 3: Re-run `--stages players`** a few days later. Record `ROWS_NEW_VERSION`. If it is above ~20% of rows, diff a sample of changed records, extend `VOLATILE_KEYS` (Task 2 test first), and repeat.
 - [ ] **Step 4: Linker dry run** — `python -m python.identity.fmdb_linker` against the rehearsal schema. Expected roughly 66k WYSCOUT, 15k REEP (if Reep loaded), 9k NAME_DOB, under 100 AMBIGUOUS.
 - [ ] **Step 5: dbt build in dev** — `dbt build --select tag:fmdb` with `DBT_DEV_SCHEMA=DEV_HUMARJI`, sources pointed at the rehearsal schema → tests pass. Put the measured numbers in the runbook. Commit.
@@ -253,7 +257,7 @@
 ### Task 12: Production rollout (gated)
 
 - [ ] **Step 1: Ask the user** to approve applying `20261210_fmdb_raw.sql` to production. Apply as `DEV_ROLE`; `SHOW TABLES IN SCHEMA CAFC_DB.FMDB_RAW`.
-- [ ] **Step 2: Ask the user** to approve the first production load; run `--stages reference,clubs,persons,players,history,appearances --full` locally (or as a one-off Railway run once Step 6 exists).
+- [ ] **Step 2: Ask the user** to approve the first production load; run `--stages reference,clubs,kits,persons,players,history,appearances --full` locally (or as a one-off Railway run once Step 6 exists).
 - [ ] **Step 3: Confirm a Reep release is loaded** (`select max(RELEASE_STAMP) from CAFC_DB.REEP_RAW.RELEASES where STATUS='LOADED'`).
 - [ ] **Step 4: Linker dry run** in production; send the counts and 20 sampled `NAME_DOB` links to the user.
 - [ ] **Step 5: Ask the user** to approve the first apply; run `python -m python.identity.fmdb_linker --apply --force`. Check `select SOURCE_CONTEXT, count(*) from CAFC_DB.CORE.PLAYER_IDENTITIES where SOURCE_SYSTEM='FMDB' group by 1`.
