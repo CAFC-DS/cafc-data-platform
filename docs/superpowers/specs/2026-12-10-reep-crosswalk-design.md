@@ -140,8 +140,10 @@ Overlay (Wikidata) files are not loaded (convenience data, not needed).
   player gets no row (and a warn test lists them).
 - `int_reep__team_provider_ids` (men's teams only), `int_reep__coach_provider_ids`
   restricted to coaches that are `men`, or blank **and** carry an IMPECT coach id
-  whose `IMPECT_RAW.COACHES.GENDER = 'MALE'`. Blank-gender coaches with no such
-  id are left out, so no women's coach can enter through a blank tag. Matches are
+  whose `IMPECT_RAW.COACHES.GENDER = 'MALE'`. (The builder confirms IMPECT's
+  coach `GENDER` means the men's game rather than the person's sex; if it is sex,
+  use "appears in a men's IMPECT iteration" instead, so female coaches in the men's
+  game aren't dropped.) Blank-gender coaches with no such id are left out, so no women's coach can enter through a blank tag. Matches are
   not staged (non-goal). Staging always filters on an entity's current gender, so
   an entity re-tagged `women` later drops out even though its raw rows stay. (My call.)
 - `int_reep__cafc_conflicts`: a review list, not a write to CORE. One row per
@@ -154,15 +156,19 @@ Overlay (Wikidata) files are not loaded (convenience data, not needed).
 
 Tests: unique `reep_id` on the provider-id models and on
 `int_reep__cafc_player_ids`, unique `cafc_player_id` on `int_reep__cafc_player_ids`,
-not-null keys, a freshness check that the latest release is under 14 days old
-(warn until `fmdb-sync` schedules it, then error).
+not-null keys. Freshness is on **the last successful check**, not the release
+date: a singular test fails if the latest `CORE.INGESTION_RUNS` row with
+`SOURCE_SYSTEM='REEP'` and `STATUS='SUCCESS'` is over 10 days old (warn until
+`fmdb-sync` schedules it, then error). An `UP_TO_DATE` run counts as a success.
+Reep's releases are not strictly weekly: on 10 Dec the latest was still
+`2026-11-23.1` (17 days), so release age alone would cry wolf.
 
 ### Logging
 
 The `reep` stage writes its own `INGESTION_RUNS` row (`SOURCE_SYSTEM='REEP'`,
 uuid token). Notes: stamp, rows new, rows removed. A failure doesn't stop the
-FMDB stages; the FMDB linker skips the Reep route if `RELEASES` has no row from
-the last 14 days.
+FMDB stages; the FMDB linker uses the latest loaded release and skips the Reep
+route only if that release is over 60 days old.
 
 ## Left to the builder
 

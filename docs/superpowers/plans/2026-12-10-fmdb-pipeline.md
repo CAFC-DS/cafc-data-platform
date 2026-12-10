@@ -18,12 +18,12 @@
 - Rate: token bucket 1.2 requests/s; retry 429/5xx/timeouts with exponential backoff (max 6 tries).
 - Schema `CAFC_DB.FMDB_RAW` (override with `FMDB_RAW_SCHEMA` for a dev rehearsal); staging `FMDB_RAW_STAGING`.
 - Raw history never dropped: no `DROP`, `TRUNCATE`, `DELETE`, `UPDATE` on versioned tables or `SEEN`; only `_LANDING_*` rows are deleted, only `LOADS` rows updated.
-- Women excluded: `sex=Male` for players and persons; clubs and competitions exclude `gameType` `Female`; staging re-filters with `include_womens_competitions`.
+- Women's competitions excluded (not women): players `sex=Male`; clubs and competitions `gameTypeNot=Female`; persons fetched unfiltered and dropped at commit if their `basedClub` is a `Female` club; staging re-filters with `include_womens_competitions`.
 - Guard: a full pull with fewer than `FMDB_MIN_ROW_RATIO` (0.9) × last successful row count commits nothing.
 - Connections autocommit; `PUT`/`COPY`/temp tables before `BEGIN`; one `BEGIN … COMMIT` per entity.
 - `INGESTION_RUNS`: one row per stage, `SOURCE_SYSTEM='FMDB'`, `TRIGGERED_BY='fmdb-sync:<stage>'`, id via uuid token in `NOTES`, never `MAX(RUN_ID)`.
 - Identity: never mint; never update an existing identity row; `IS_PRIMARY=FALSE`; `MATCH_CONFIDENCE` 100 (override, wyscout) / 95 (reep) / 80 (name_dob); guard `FMDB_IDENTITY_MAX_NEW_LINKS` = 2000.
-- Schedule: cron `0 3 * * 1` (Monday 03:00 UTC). Query tag `project=cafc-data-platform;job=fmdb-sync`.
+- Schedule: cron `0 6 * * 1` (Monday 06:00 UTC, after Reep's Monday ~04:36 release). Query tag `project=cafc-data-platform;job=fmdb-sync`.
 - Ask the user before production DDL, the first production load, the first identity apply, and creating the Railway service.
 
 ## Review Focus
@@ -91,13 +91,13 @@
 
 **Interfaces:**
 - Produces:
-  - `@dataclass(frozen=True) Entity: name: str; endpoint: str; table: str; params: dict; mode: Literal["full", "incremental", "seasonal"]`
-  - `ENTITIES: dict[str, Entity]` with: `continents`, `regions`, `countries`, `nations` (full, no filter); `club_competitions` (`clubsCompetitions`, `gameTypeNot=Female`); `clubs` (`gameTypeNot=Female`); `persons` (`sex=Male`); `players` (`sex=Male`); `historical_values` (`historicalValues`, incremental, `type=players`); `player_appearances` (`playerAppearances`, seasonal).
+  - `@dataclass(frozen=True) Entity: name: str; endpoint: str; table: str; params: dict; mode: Literal["full", "incremental", "seasonal"]; exclude_womens_club_staff: bool = False`
+  - `ENTITIES: dict[str, Entity]` with: `continents`, `regions`, `countries`, `nations` (full, no filter); `club_competitions` (`clubsCompetitions`, `gameTypeNot=Female`); `clubs` (`gameTypeNot=Female`); `persons` (no API filter; `exclude_womens_club_staff=True`); `players` (`sex=Male`); `historical_values` (`historicalValues`, incremental, `type=players`); `player_appearances` (`playerAppearances`, seasonal).
   - `history_params(watermark_ms: int | None, overlap_ms: int = 86_400_000) -> dict` → `{}` if None, else `{"updatedMajorThan": str(watermark_ms - overlap_ms)}`.
-  - `appearance_seasons(today: date) -> list[str]` → the current and previous season in both forms, e.g. for 2026-12-10: `["2026/2027", "2025/2026", "2026", "2025"]`.
+  - `appearance_seasons(today: date) -> list[str]` → the current and previous season in both forms. A split season `Y/Y+1` becomes current on 1 July. 2026-06-30 → `["2025/2026", "2024/2025", "2026", "2025"]`; 2026-07-01 and 2026-12-10 → `["2026/2027", "2025/2026", "2026", "2025"]`.
   - Tables: `PLAYERS`, `PERSONS`, `CLUBS`, `CLUB_COMPETITIONS`, `NATIONS`, `COUNTRIES`, `REGIONS`, `CONTINENTS`, `HISTORICAL_VALUES`, `PLAYER_APPEARANCES` (columns `FMDB_ID, RECORD_HASH, RECORD, FMDB_UPDATED_AT, LOAD_ID, INGESTION_RUN_ID, API_VERSION, LOADED_AT`), `SEEN (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH)`, `LOADS (LOAD_ID, ENTITY, INGESTION_RUN_ID, ROWS_FETCHED, ROWS_NEW_VERSION, WATERMARK, STARTED_AT, FINISHED_AT, STATUS)`, transient `_LANDING (LOAD_ID, ENTITY, FMDB_ID, RECORD_HASH, FMDB_UPDATED_AT, RECORD)`, stage `@FMDB_RAW.LANDING`.
 
-- [ ] **Step 1: Write the failing tests:** every person/player entity has `sex=Male`; clubs/competitions have `gameTypeNot=Female`; `history_params(None) == {}`; `history_params(1_000_000_000_000)["updatedMajorThan"] == "999913600000"`; `appearance_seasons(date(2026, 12, 10))` as above and for `date(2026, 7, 1)` → `["2026/2027", "2025/2026", "2026", "2025"]`; DDL declares each table with `CREATE TABLE IF NOT EXISTS CAFC_DB.FMDB_RAW.<T>`, `_LANDING` is `TRANSIENT`, and has no `DROP|TRUNCATE`.
+- [ ] **Step 1: Write the failing tests:** `players` has `sex=Male`; `persons` has no `sex` param and `exclude_womens_club_staff=True`; clubs/competitions have `gameTypeNot=Female`; `history_params(None) == {}`; `history_params(1_000_000_000_000)["updatedMajorThan"] == "999913600000"`; `appearance_seasons` for `date(2026, 6, 30)`, `date(2026, 7, 1)` and `date(2026, 12, 10)` as above; DDL declares each table with `CREATE TABLE IF NOT EXISTS CAFC_DB.FMDB_RAW.<T>`, `_LANDING` is `TRANSIENT`, and has no `DROP|TRUNCATE`.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement** both files. DDL header in the style of `20261208_skillcorner_raw_v2.sql` (append-only, DEV_ROLE owns by creation).
 - [ ] **Step 4: Run to verify they pass.**
@@ -128,6 +128,7 @@
   - `test_rollback_on_error`: an error inside the transaction → `ROLLBACK` recorded, exception re-raised, no landing delete.
   - `test_commit_reads_only_its_load_id`: every landing read filters `LOAD_ID = %(load_id)s`.
   - `test_no_destructive_sql_on_raw`: no `DELETE|UPDATE|TRUNCATE` against versioned tables or `SEEN`.
+  - `test_womens_club_staff_excluded`: for an entity with `exclude_womens_club_staff`, the versioned and `SEEN` inserts exclude landing rows whose `RECORD:basedClub:id` is in the latest `CLUBS` versions with `RECORD:gameType = 'Female'`; rows with no `basedClub` are kept.
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement.** Within one pull, dedupe landing by `FMDB_ID` (keep last). `FMDB_UPDATED_AT` = `TO_TIMESTAMP_NTZ(updated / 1000)`.
 - [ ] **Step 4: Run to verify they pass.**
@@ -156,7 +157,7 @@
 - Test: `tests/test_fmdb_linker.py`
 
 **Interfaces:**
-- Consumes: `python.identity.matcher.normalize_name`; Reep tables (`REEP_RAW.BRIDGES`, `REEP_RAW.RELEASES`) when a release is under 14 days old.
+- Consumes: `python.identity.matcher.normalize_name`; Reep tables (`REEP_RAW.BRIDGES`, `REEP_RAW.RELEASES`) when the latest loaded release is under 60 days old.
 - Produces:
   - `@dataclass FmdbPlayer: fmdb_id: str; name: str | None; common_name: str | None; birth_date: date | None; wyscout_id: str | None`
   - `@dataclass LinkDecision: fmdb: FmdbPlayer; outcome: Literal["OVERRIDE", "WYSCOUT", "REEP", "NAME_DOB", "AMBIGUOUS", "NONE"]; cafc_player_id: int | None; candidates: list[int]; note: str | None`
@@ -172,7 +173,7 @@
   - `test_wyscout_two_cafc_ids_is_ambiguous` → `AMBIGUOUS`, both candidates.
   - `test_wyscout_and_reep_disagree` → `WYSCOUT` link to the direct id, plus the Reep id listed in `candidates` with a `note` for review.
   - `test_no_match_is_none_never_mint`.
-  - and for `run` with a fake connection: `test_guard_skips_apply` (2,001 links, `max_new=2000`) → `SKIPPED_GUARD`, no `INSERT`; `test_apply_writes_non_primary_rows` (`IS_PRIMARY` FALSE, `SOURCE_SYSTEM` `'FMDB'`, `SOURCE_CONTEXT` in `wyscout|reep|name_dob|override`) inside one `BEGIN … COMMIT`; ambiguous outcomes write `PLAYER_IDENTITY_CANDIDATES` rows; `test_never_updates_identities` (no `UPDATE … PLAYER_IDENTITIES`); `test_reep_route_skipped_when_release_stale`.
+  - and for `run` with a fake connection: `test_guard_skips_apply` (2,001 links, `max_new=2000`) → `SKIPPED_GUARD`, no `INSERT`; `test_apply_writes_non_primary_rows` (`IS_PRIMARY` FALSE, `SOURCE_SYSTEM` `'FMDB'`, `SOURCE_CONTEXT` in `wyscout|reep|name_dob|override`) inside one `BEGIN … COMMIT`; ambiguous outcomes write `PLAYER_IDENTITY_CANDIDATES` rows; `test_never_updates_identities` (no `UPDATE … PLAYER_IDENTITIES`); `test_reep_route_skipped_when_release_over_60_days_old` (a 17-day-old release is still used).
 - [ ] **Step 2: Run to verify they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run to verify they pass.**
@@ -222,7 +223,7 @@
 **Files:**
 - Create: `Dockerfile.fmdb`, `python/extract/fmdb/requirements.txt`, `docs/fmdb-sync-runbook.md`
 
-- [ ] **Step 1: Write `Dockerfile.fmdb`** from `Dockerfile.impect`: same base and dbt pins; copies `python/__init__.py`, `python/_snowflake.py`, `python/dbt_runner.py`, `python/identity/`, `python/extract/__init__.py`, `python/extract/fmdb/`, `python/extract/reep/`, `dbt/`; `ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt`; `CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]`; header comment with cron `0 3 * * 1` and variables.
+- [ ] **Step 1: Write `Dockerfile.fmdb`** from `Dockerfile.impect`: same base and dbt pins; copies `python/__init__.py`, `python/_snowflake.py`, `python/dbt_runner.py`, `python/identity/`, `python/extract/__init__.py`, `python/extract/fmdb/`, `python/extract/reep/`, `dbt/`; `ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt`; `CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]`; header comment with cron `0 6 * * 1` and variables.
 - [ ] **Step 2: Build locally** — `docker build -f Dockerfile.fmdb -t fmdb-sync .` → success; `docker run --rm fmdb-sync python -m python.extract.fmdb.railway_sync --help` → usage printed.
 - [ ] **Step 3: Write the runbook:** stages, variables (`FMDB_API_KEY`, `SNOWFLAKE_*`, `FMDB_MIN_ROW_RATIO`, `FMDB_IDENTITY_MAX_NEW_LINKS`, `FMDB_RAW_SCHEMA`), running one stage by hand, the first-run procedure (Task 12), how to read `LOADS`/`SEEN`, how to review identity candidates.
 - [ ] **Step 4: Commit** — `git commit -m "FMDB: Docker image and runbook"`.
@@ -237,7 +238,7 @@
 - Produces: `stg_fmdb__players` columns at least `fmdb_player_id, full_name, common_name, birth_date, nationality, second_nationality, based_club_fmdb_id, based_club_name, club_competition_name, club_competition_tier, position, best_role, current_ability, potential_ability, preferred_foot, height_cm, wage_gbp_per_week, wage_min_gbp, wage_max_gbp, contract_start, contract_end, contract_years_left, on_loan, gbe_status, gbe_exemption_reason, gbe_qualified, esc_status, guideline_wage_gbp, asking_price_gbp, homegrown, wyscout_id, valid_from`; `stg_fmdb__player_versions` the same plus `valid_to`; `int_fmdb__player_cafc(fmdb_player_id, cafc_player_id, link_method, match_confidence)`.
 
 - [ ] **Step 1: Write the tests in `_models.yml`:** unique `(fmdb_player_id, valid_from)` on versions; unique `fmdb_player_id` on `stg_fmdb__players`; unique `fmdb_club_id`, `fmdb_person_id` on their latest views; not-null keys; `int_fmdb__player_cafc` unique `fmdb_player_id` (error) and unique `cafc_player_id` (warn); bridges one-to-one (warn).
-- [ ] **Step 2: Write the models.** Versions: `lead(LOADED_AT) over (partition by FMDB_ID order by LOADED_AT)` as `valid_to`. Latest = `valid_to is null`. Women re-filter: `RECORD:sex = 'Male'` / `RECORD:gameType <> 'Female'` unless `var('include_womens_competitions')`. CA/PA history: `lateral flatten(RECORD:values)` → `(fmdb_player_id, value_date, current_ability, potential_ability)`. Bridges: clubs on `RECORD:externalIds:hudlWyscoutId = IMPECT_RAW.SQUADS.WYSCOUT_ID` (then `core_squads`); persons on normalised name + DOB to `IMPECT_RAW.COACHES` (`GENDER='MALE'`), one-to-one only. Source description carries the FMDB licence note ("FMDB Pro, licensed data: internal use").
+- [ ] **Step 2: Write the models.** Versions: `lead(LOADED_AT) over (partition by FMDB_ID order by LOADED_AT)` as `valid_to`. Latest = `valid_to is null`. Women re-filter unless `var('include_womens_competitions')`: players `RECORD:sex = 'Male'`; clubs/competitions `RECORD:gameType <> 'Female'`; persons whose based club is a men's club, or with no club and whose latest `history` club is a men's club. CA/PA history: `lateral flatten(RECORD:values)` → `(fmdb_player_id, value_date, current_ability, potential_ability)`. Bridges: clubs on `RECORD:externalIds:hudlWyscoutId = IMPECT_RAW.SQUADS.WYSCOUT_ID` (then `core_squads`); persons on normalised name + DOB to `IMPECT_RAW.COACHES` (`GENDER='MALE'`), one-to-one only. Source description carries the FMDB licence note ("FMDB Pro, licensed data: internal use").
 - [ ] **Step 3: Compile** — `cd dbt && dbt compile --select tag:fmdb` (dev profile) → success.
 - [ ] **Step 4: Commit** — `git commit -m "FMDB: dbt staging, CAFC link and club/staff bridges"`.
 
@@ -256,5 +257,5 @@
 - [ ] **Step 3: Confirm a Reep release is loaded** (`select max(RELEASE_STAMP) from CAFC_DB.REEP_RAW.RELEASES where STATUS='LOADED'`).
 - [ ] **Step 4: Linker dry run** in production; send the counts and 20 sampled `NAME_DOB` links to the user.
 - [ ] **Step 5: Ask the user** to approve the first apply; run `python -m python.identity.fmdb_linker --apply --force`. Check `select SOURCE_CONTEXT, count(*) from CAFC_DB.CORE.PLAYER_IDENTITIES where SOURCE_SYSTEM='FMDB' group by 1`.
-- [ ] **Step 6: Ask the user** to approve the Railway service: create `fmdb-sync` from `Dockerfile.fmdb`, variables as the runbook, cron `0 3 * * 1`, role `DEV_ROLE`.
+- [ ] **Step 6: Ask the user** to approve the Railway service: create `fmdb-sync` from `Dockerfile.fmdb`, variables as the runbook, cron `0 6 * * 1`, role `DEV_ROLE`.
 - [ ] **Step 7: Watch the first scheduled run:** every stage `SUCCESS` in `INGESTION_RUNS` (`SOURCE_SYSTEM in ('FMDB','REEP')`), `ROWS_NEW_VERSION` in line with the rehearsal, dbt tests green. Raise the Reep freshness test to error.

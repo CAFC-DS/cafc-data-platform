@@ -63,7 +63,7 @@ Pipeline first. How the app shows it is a later piece of work.
 | Endpoint | Rows | Men / filter | Notes |
 |---|---|---|---|
 | `players` | 508,457 | 461,781 men (`sex=Male`) | 113 top-level fields; ~53 KB for a Championship player, much less lower down. `clubContracts` and `moves` are the biggest parts. |
-| `persons` | 179,066 | `sex` field | Managers, coaches, scouts, directors. ~39 KB. Wages, contracts, coaching ratings, tactics, career history, coach GBE. |
+| `persons` | 179,066 | by club `gameType` (see Women) | Managers, coaches, scouts, directors. ~39 KB. Wages, contracts, coaching ratings, tactics, career history, coach GBE. |
 | `clubs` | 76,552 | `gameType` | Finances, wage history, ambitions, affiliations, rivals, facilities, `externalIds.hudlWyscoutId`. |
 | `clubsCompetitions` | small | `gameType` | Tier, GBE band, reputation, rules. |
 | `playerAppearances` | 1,130,317 | list endpoint, `season` and `updated` filters | One row per player, season and competition: apps, minutes, goals, plus per-match list. Paged like `players`, not fetched per player. |
@@ -118,7 +118,7 @@ persons and clubs are pulled in full each week and compared in Snowflake.
 
 New `Dockerfile.fmdb` (same base and dbt pins as `Dockerfile.impect`), new
 module `python/extract/fmdb/`, entrypoint `railway_sync.py`. Cron weekly,
-**Monday 03:00 UTC** (clear of `impect-sync` Sun/Wed/Thu 07:00 and SkillCorner).
+**Monday 06:00 UTC** (clear of `impect-sync` Sun/Wed/Thu 07:00 and SkillCorner, and after Reep publishes; its last release was generated Monday ~04:36 UTC).
 Variables: `SNOWFLAKE_*` (PEM key in `SNOWFLAKE_PRIVATE_KEY`), `FMDB_API_KEY`,
 optional `FMDB_*` settings. `SNOWFLAKE_QUERY_TAG` `project=cafc-data-platform;job=fmdb-sync`.
 
@@ -132,7 +132,7 @@ token in `NOTES`, never `MAX(RUN_ID)`):
 2. `reference`: `status`, `coverage`, `continents`, `regions`, `countries`,
    `nations`, `clubsCompetitions` (men's game types only).
 3. `clubs`: all men's clubs.
-4. `persons`: all men (`sex=Male`).
+4. `persons`: all persons, minus staff of women's clubs (see Women).
 5. `players`: all men (`sex=Male`). The big one.
 6. `history`: `historicalValues` updated since the stored watermark (minus a
    1-day overlap); first run pulls everything.
@@ -211,8 +211,16 @@ money object, and kit/image URLs. These stay in `RECORD`; only the hash ignores 
 rows, update the `LOADS` row. Landing rows for the `LOAD_ID` are cleared after
 commit (landing is scratch, not raw history).
 
-**Women**: the API is asked for `sex=Male` (players, persons) and men's game
-types (clubs, competitions); staging filters again via `include_womens_competitions`.
+**Women** (the rule excludes women's competitions, not women):
+- Players: `sex=Male`. For players, sex and competition coincide.
+- Clubs and competitions: `gameTypeNot=Female` (clubs measured: 70,131 `Male`, 6,417 `Female`, 6 blank).
+- Persons: **not** filtered by sex. FMDB has 2,252 women on staff at men's
+  clubs (physios, directors, doctors, coaches) and 4,730 men at women's clubs
+  (measured 2026-12-10). All persons are fetched; at landing, persons whose
+  `basedClub` is a `Female` club (from the `clubs` stage, which runs first) are
+  dropped. Persons with no club are kept in raw; staging shows them only if their
+  latest `history` club is a men's club.
+- Staging filters again via `include_womens_competitions`.
 
 **Size**: the first players load is roughly 460k records at well under the 53 KB
 Championship figure on average. VARIANT compresses several-fold. Weekly growth
@@ -230,7 +238,9 @@ For each men's FMDB player not yet in `PLAYER_IDENTITIES` (`SOURCE_SYSTEM='FMDB'
 2. **Wyscout direct**: FMDB `externalIds.hudlWyscoutId` = `IMPECT_RAW.PLAYERS.WYSCOUT_ID`,
    whose IMPECT id is linked to exactly one CAFC id. (65,915 links measured.)
 3. **Via Reep**: FMDB Wyscout id → Reep player → IMPECT id → exactly one CAFC id.
-   (+15,045 measured.)
+   (+15,045 measured.) Uses the latest loaded Reep release if it is under 60 days
+   old; Reep's "weekly" release was 17 days old on 10 Dec, so a tight limit would
+   silently drop this route.
 4. **Name + date of birth**: normalised common name and DOB against
    `CORE.PLAYERS`, exactly one match, using `matcher.normalize_name`. (+9,032 measured.)
 5. Several candidates at any step → rows in `PLAYER_IDENTITY_CANDIDATES`, no link.
