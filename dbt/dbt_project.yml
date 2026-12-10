@@ -63,6 +63,9 @@ models:
       dvms:
         +schema: DVMS_RAW_STAGING   # views live alongside the raw they wrap
         +tags: [staging, dvms]
+      skillcorner:
+        +schema: SKILLCORNER_RAW_STAGING   # views live alongside the raw they wrap
+        +tags: [staging, skillcorner]
 
     canonical:
       dimensions:
