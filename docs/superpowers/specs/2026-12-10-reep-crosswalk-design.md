@@ -1,6 +1,6 @@
 # Reep football ID crosswalk into Snowflake: design
 
-Date: 2026-12-10. Status: draft for approval.
+Date: 2026-12-10. Status: approved by the user on 2026-12-10.
 Related: [FMDB pipeline design](2026-12-10-fmdb-pipeline-design.md) (first consumer).
 
 ## Why

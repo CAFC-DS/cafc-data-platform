@@ -1,6 +1,6 @@
 # FMDB pipeline into Snowflake: design
 
-Date: 2026-12-10. Status: draft for approval.
+Date: 2026-12-10. Status: approved by the user on 2026-12-10.
 Related: [Reep crosswalk design](2026-12-10-reep-crosswalk-design.md) (an extra linking route this pipeline uses).
 
 ## Why
