@@ -72,10 +72,17 @@ class Conn:
     def index(self, pattern):
         return next(i for i, s in enumerate(self.stmts) if re.search(pattern, s))
 
+    def params_for(self, pattern):
+        return self.params[self.index(pattern)]
+
 
 def guard_conn(last=None, **kw):
     fetch = {r"^SELECT ROWS_FETCHED FROM": (last,) if last is not None else None}
     return Conn(fetch=fetch, **kw)
+
+
+WOMENS = ["9001", "9002"]
+WOMENS_SQL = "PARSE_JSON(%(womens_ids)s)"
 
 
 def inside_transaction(conn):
@@ -216,7 +223,7 @@ def test_landing_cleanup_failure_does_not_fail_commit():
 def test_commit_reads_only_its_load_id():
     conn = guard_conn()
     commit_entity(conn, SCHEMA, PERSONS, LOAD_ID, run_id=1, api_version="1",
-                  rows_fetched=10, full=True)
+                  rows_fetched=10, full=True, womens_ids=WOMENS)
     reads = [(s, p) for s, p in zip(conn.stmts, conn.params) if "_LANDING" in s]
     assert reads
     for sql, params in reads:
@@ -230,7 +237,7 @@ def test_no_destructive_sql_on_raw():
     conn = guard_conn()
     for ent in (PLAYERS, PERSONS, OFFICIALS):
         commit_entity(conn, SCHEMA, ent, LOAD_ID, run_id=1, api_version="1",
-                      rows_fetched=10, full=True)
+                      rows_fetched=10, full=True, womens_ids=WOMENS)
     guard = guard_conn(last=10_000)
     with pytest.raises(GuardError):
         commit_entity(guard, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
@@ -239,45 +246,86 @@ def test_no_destructive_sql_on_raw():
         assert not re.search(r"\b(TRUNCATE|DROP|UPDATE|MERGE)\b", sql), sql
         if re.match(r"DELETE\b", sql):
             assert sql.startswith(f"DELETE FROM {S}._LANDING "), sql
+        if re.match(r"REMOVE\b", sql):
+            assert sql == f"REMOVE @{S}.LANDING/{LOAD_ID}/", sql
 
 
 def test_womens_only_officials_excluded():
     conn = guard_conn()
     commit_entity(conn, SCHEMA, OFFICIALS, LOAD_ID, run_id=1, api_version="1",
-                  rows_fetched=10, full=True)
+                  rows_fetched=10, full=True, womens_ids=WOMENS)
     inserts = conn.find(rf"^INSERT INTO {S}\.(OFFICIALS|SEEN) ")
     assert len(inserts) == 2
     for sql in inserts:
-        assert ("d.FMDB_ID NOT IN (SELECT x.FMDB_ID FROM (SELECT o.FMDB_ID, "
-                "f.value:clubCompetition:id::varchar AS CC_ID FROM ") in sql
         assert "LATERAL FLATTEN(input => o.RECORD:clubCompetitions) f" in sql
-        # empty / missing lists flatten to no rows, so the official is never in the set
-        assert "OUTER => TRUE" not in sql
-        assert (f"LEFT JOIN (SELECT FMDB_ID FROM {S}.CLUB_COMPETITIONS "
-                "QUALIFY ROW_NUMBER() OVER (PARTITION BY FMDB_ID ORDER BY LOADED_AT DESC, LOAD_ID DESC) = 1 "
-                "AND RECORD:gameType::varchar = 'Female') fc ON fc.FMDB_ID = x.CC_ID "
-                "GROUP BY x.FMDB_ID HAVING COUNT(*) = COUNT(fc.FMDB_ID))") in sql
-        assert ".CLUBS " not in sql
-    # entities without the flag are not filtered
+        assert "OUTER => TRUE" not in sql  # empty / missing lists are kept
+        # dropped only when every listed competition is a women's competition
+        assert ("GROUP BY x.FMDB_ID HAVING COUNT_IF(COALESCE(ARRAY_CONTAINS("
+                f"x.CC_ID::variant, {WOMENS_SQL}), FALSE)) = COUNT(*))") in sql
+        assert "Female" not in sql and ".CLUB" not in sql
+    assert conn.params_for(r"^INSERT INTO \S+\.OFFICIALS ")["womens_ids"] == '["9001", "9002"]'
     plain = guard_conn()
     commit_entity(plain, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
                   rows_fetched=10, full=True)
-    assert not plain.find("FLATTEN") and not plain.find("Female")
+    assert not plain.find("FLATTEN") and not plain.find("womens_ids")
 
 
 def test_womens_club_staff_excluded():
     conn = guard_conn()
     commit_entity(conn, SCHEMA, PERSONS, LOAD_ID, run_id=1, api_version="1",
-                  rows_fetched=10, full=True)
+                  rows_fetched=10, full=True, womens_ids={"9001"})
     inserts = conn.find(rf"^INSERT INTO {S}\.(PERSONS|SEEN) ")
     assert len(inserts) == 2
     for sql in inserts:
-        # NOT EXISTS (not NOT IN) so a person with no basedClub (NULL id) is kept
-        assert (f"NOT EXISTS (SELECT 1 FROM (SELECT FMDB_ID, RECORD FROM {S}.CLUBS "
-                "QUALIFY ROW_NUMBER() OVER (PARTITION BY FMDB_ID ORDER BY LOADED_AT DESC, LOAD_ID DESC) = 1) c "
-                "WHERE c.FMDB_ID = d.RECORD:basedClub:id::varchar "
-                "AND c.RECORD:gameType::varchar = 'Female')") in sql
-        assert "FLATTEN" not in sql
+        # kept when there is no basedClub, or the club is not a known women's club
+        assert ("(d.RECORD:basedClub:id::varchar IS NULL OR "
+                f"NOT ARRAY_CONTAINS(d.RECORD:basedClub:id::varchar::variant, {WOMENS_SQL}))") in sql
+        assert "Female" not in sql and ".CLUBS" not in sql
+
+
+@pytest.mark.parametrize("entity", [PERSONS, OFFICIALS])
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("ids", [None, [], set()])
+def test_missing_womens_ids_guard(entity, full, ids):
+    conn = guard_conn()
+    with pytest.raises(GuardError, match="women"):
+        commit_entity(conn, SCHEMA, entity, LOAD_ID, run_id=1, api_version="1",
+                      rows_fetched=10, full=full, womens_ids=ids)
+    assert "BEGIN" not in conn.stmts
+    assert not conn.find(rf"^INSERT INTO {S}\.{entity.table} ")
+    loads = conn.find(rf"^INSERT INTO {S}\.LOADS ")
+    assert len(loads) == 1 and "'GUARD_FAILED'" in loads[0]
+    assert not conn.find(r"^(DELETE|REMOVE)")
+
+
+def test_stage_files_removed_after_commit():
+    conn = guard_conn()
+    commit_entity(conn, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
+                  rows_fetched=10, full=True)
+    removes = conn.find(r"^REMOVE ")
+    assert removes == [f"REMOVE @{S}.LANDING/{LOAD_ID}/"]
+    assert conn.stmts.index(removes[0]) > conn.stmts.index("COMMIT")
+
+
+@pytest.mark.parametrize("fail", [r"^REMOVE ", r"^DELETE", r"^(REMOVE|DELETE)"])
+def test_cleanup_failures_do_not_fail_commit(fail):
+    conn = guard_conn(fail_on=fail)
+    res = commit_entity(conn, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
+                        rows_fetched=10, full=True)
+    assert res.rows_fetched == 10 and "COMMIT" in conn.stmts
+    assert conn.find(r"^REMOVE ") and conn.find(r"^DELETE")
+
+
+def test_no_stage_remove_on_rollback_or_guard():
+    conn = guard_conn(fail_on=r"^INSERT INTO \S+\.SEEN ")
+    with pytest.raises(RuntimeError):
+        commit_entity(conn, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
+                      rows_fetched=10, full=True)
+    guard = guard_conn(last=1000)
+    with pytest.raises(GuardError):
+        commit_entity(guard, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1",
+                      rows_fetched=1, full=True)
+    assert not conn.find(r"^REMOVE ") and not guard.find(r"^REMOVE ")
 
 
 # --- reads ------------------------------------------------------------------------

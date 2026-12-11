@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -32,7 +33,6 @@ from python.extract.fmdb.hashing import record_hash
 log = logging.getLogger(__name__)
 
 DATABASE = "CAFC_DB"
-FEMALE = "Female"
 
 _SCHEMA_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -203,32 +203,36 @@ def _deduped_landing_sql(s: str) -> str:
     )
 
 
-def _women_predicates(s: str, entity: Entity) -> list[str]:
-    """Women's-competition filters on the deduped landing alias `d`.
+# ARRAY_CONTAINS, not IN (subquery): Snowflake rejects a subquery under OR / COUNT_IF.
+_WOMENS_IDS = "PARSE_JSON(%(womens_ids)s)"
 
-    Both read the latest CLUBS / CLUB_COMPETITIONS versions with gameType 'Female'.
-    Kept in one place so the reference set can be changed in one edit.
+
+def _women_predicates(s: str, entity: Entity) -> list[str]:
+    """Women's filters on the deduped landing alias `d` (ruling F5, revised).
+
+    Positive identification only: %(womens_ids)s is a JSON array of the ids FMDB
+    itself tags gameType=Female (clubs for persons, club competitions for
+    officials), fetched by the stage with the API's own filter. A person with no
+    basedClub, or a club not on that list, is kept.
     """
     preds = []
     if entity.exclude_womens_club_staff:
-        # NOT EXISTS: a person with no basedClub (NULL id) matches nothing and is kept.
         preds.append(
-            f"NOT EXISTS (SELECT 1 FROM ({_latest_sql(s, 'CLUBS', 'FMDB_ID, RECORD')}) c "
-            "WHERE c.FMDB_ID = d.RECORD:basedClub:id::varchar "
-            f"AND c.RECORD:gameType::varchar = {_lit(FEMALE)})"
+            "(d.RECORD:basedClub:id::varchar IS NULL OR "
+            f"NOT ARRAY_CONTAINS(d.RECORD:basedClub:id::varchar::variant, {_WOMENS_IDS}))"
         )
     if entity.exclude_womens_only_officials:
-        # Officials whose every clubCompetitions[].clubCompetition.id is a Female
-        # competition. An empty / missing list flattens to no rows, so it is never in
-        # the set (kept); an element with a NULL or unknown id is not Female (kept).
+        # Dropped: a non-empty clubCompetitions whose every clubCompetition.id is a
+        # women's competition. Empty / missing lists flatten to no rows (kept); a
+        # NULL or non-women id keeps the official.
         preds.append(
             "d.FMDB_ID NOT IN (SELECT x.FMDB_ID FROM (SELECT o.FMDB_ID, "
             "f.value:clubCompetition:id::varchar AS CC_ID "
             f"FROM ({_deduped_landing_sql(s)}) o, "
             "LATERAL FLATTEN(input => o.RECORD:clubCompetitions) f) x "
-            f"LEFT JOIN (SELECT FMDB_ID FROM {s}.CLUB_COMPETITIONS {_LATEST} "
-            f"AND RECORD:gameType::varchar = {_lit(FEMALE)}) fc ON fc.FMDB_ID = x.CC_ID "
-            "GROUP BY x.FMDB_ID HAVING COUNT(*) = COUNT(fc.FMDB_ID))"
+            "GROUP BY x.FMDB_ID "
+            "HAVING COUNT_IF(COALESCE(ARRAY_CONTAINS(x.CC_ID::variant, "
+            f"{_WOMENS_IDS}), FALSE)) = COUNT(*))"
         )
     return preds
 
@@ -275,7 +279,18 @@ def _insert_load_sql(s: str, status: str) -> str:
 
 # --- commit ---------------------------------------------------------------------------
 
-def _guard(conn, schema: str, entity: Entity, rows_fetched: int, min_ratio: float) -> None:
+def _needs_womens_ids(entity: Entity) -> bool:
+    return entity.exclude_womens_club_staff or entity.exclude_womens_only_officials
+
+
+def _guard(conn, schema: str, entity: Entity, rows_fetched: int, min_ratio: float,
+           full: bool, womens_ids) -> None:
+    if _needs_womens_ids(entity) and not womens_ids:
+        raise GuardError(
+            f"{entity.name}: no women's ids supplied; refusing to commit unfiltered rows"
+        )
+    if not full:
+        return
     if rows_fetched == 0:
         raise GuardError(f"{entity.name}: full pull returned 0 rows; refusing to commit")
     last = last_success_rows(conn, schema, entity.name)
@@ -289,8 +304,13 @@ def _guard(conn, schema: str, entity: Entity, rows_fetched: int, min_ratio: floa
 def commit_entity(conn, schema: str, entity: Entity, load_id: str, run_id: int,
                   api_version: str, rows_fetched: int, full: bool,
                   min_ratio: float = 0.9, watermark: int | None = None,
-                  started_at: datetime | None = None) -> EntityResult:
-    """Guard (full pulls), then commit this pull's landing in one transaction.
+                  started_at: datetime | None = None,
+                  womens_ids: Iterable[str] | None = None) -> EntityResult:
+    """Guard, then commit this pull's landing in one transaction.
+
+    Guards (before BEGIN): an entity with a women filter needs a non-empty
+    womens_ids (the ids FMDB tags gameType=Female); for full pulls, 0 rows or
+    fewer than min_ratio x the last successful pull.
 
     rows_fetched is the API row count (before the women filters), so consecutive
     pulls are compared like with like. started_at (naive UTC) defaults to now.
@@ -304,17 +324,19 @@ def commit_entity(conn, schema: str, entity: Entity, load_id: str, run_id: int,
         "rows_new_version": 0, "watermark": watermark,
         "started_at": started_at or _now(),
     }
+    womens = sorted({str(i) for i in womens_ids}) if womens_ids else []
+    if _needs_womens_ids(entity):
+        params["womens_ids"] = json.dumps(womens)
 
-    if full:
+    try:
+        _guard(conn, schema, entity, rows_fetched, min_ratio, full, womens)
+    except GuardError:
+        # Autocommit, outside any transaction. Landing is left: its LOAD_ID is dead.
         try:
-            _guard(conn, schema, entity, rows_fetched, min_ratio)
-        except GuardError:
-            # Autocommit, outside any transaction. Landing is left: its LOAD_ID is dead.
-            try:
-                _execute(conn, _insert_load_sql(s, "GUARD_FAILED"), params)
-            except Exception:
-                log.exception("could not record GUARD_FAILED for %s load %s", entity.name, load_id)
-            raise
+            _execute(conn, _insert_load_sql(s, "GUARD_FAILED"), params)
+        except Exception:
+            log.exception("could not record GUARD_FAILED for %s load %s", entity.name, load_id)
+        raise
 
     _execute(conn, "BEGIN")
     try:
@@ -335,9 +357,14 @@ def commit_entity(conn, schema: str, entity: Entity, load_id: str, run_id: int,
 
 
 def _clear_landing(conn, s: str, entity: Entity, load_id: str) -> None:
-    """Best effort: landing is scratch space; a failed cleanup must not fail a commit."""
+    """Best effort: landing rows and stage files are scratch; a failed cleanup must not
+    fail a commit. Each step is tried independently."""
     try:
         _execute(conn, f"DELETE FROM {s}._LANDING WHERE LOAD_ID = %(load_id)s AND ENTITY = %(entity)s",
                  {"load_id": load_id, "entity": entity.name})
     except Exception:
         log.warning("could not clear landing for %s load %s", entity.name, load_id, exc_info=True)
+    try:
+        _execute(conn, f"REMOVE @{s}.LANDING/{load_id}/")
+    except Exception:
+        log.warning("could not remove stage files for load %s", load_id, exc_info=True)
