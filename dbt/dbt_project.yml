@@ -68,6 +68,9 @@ models:
       dvms:
         +schema: DVMS_RAW_STAGING   # views live alongside the raw they wrap
         +tags: [staging, dvms]
+      reep:
+        +schema: REEP_RAW_STAGING   # staging default is IMPECT_RAW_STAGING; override
+        +tags: [staging, reep]
 
     canonical:
       dimensions:
