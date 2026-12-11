@@ -1,0 +1,92 @@
+version: 2
+
+# ============================================================================
+# FMDB_RAW source tables (snowflake/ddl/20261210_fmdb_raw.sql), written by
+# python/extract/fmdb/. Versioned tables are append-only: a row is written only
+# when a record's hash changes, so the latest version per FMDB_ID is the current
+# record. Women's football is filtered at load and again in staging.
+# ============================================================================
+
+sources:
+  - name: fmdb
+    description: >
+      FMDB Pro (api.fmdb.pro), licensed data: internal use only. Football Manager
+      database records for men's players, staff, clubs, competitions and related
+      reference data, loaded weekly by fmdb-sync.
+    database: CAFC_DB
+    schema: "{{ env_var('FMDB_RAW_SCHEMA', 'FMDB_RAW') }}"
+    config:
+      enabled: "{{ var('fmdb_enabled', false) }}"   # off until rollout (dbt_project.yml vars)
+
+    tables:
+      - name: CONTINENTS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: REGIONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: COUNTRIES
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: NATIONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: CLUB_COMPETITIONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: NATION_COMPETITIONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: NATION_PLAYER_APPEARANCES
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: COVERAGE
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: OFFICIALS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: STADIUMS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: FORMATIONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: CLUBS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: PERSONS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: PLAYERS
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: HISTORICAL_VALUES
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: PLAYER_APPEARANCES
+        columns:
+          - name: FMDB_ID
+            tests: [not_null]
+      - name: KITS
+        description: "Kit SVGs by content-hash key."
+        columns:
+          - name: KIT_KEY
+            tests: [not_null]
+      - name: LOADS
+        description: "One row per entity pull (ROWS_FETCHED, ROWS_NEW_VERSION, STATUS)."

@@ -47,6 +47,9 @@ vars:
   # true at rollout (and pass it to fmdb-sync's dbt build):
   #   dbt build --select tag:reep --vars '{reep_enabled: true}'
   reep_enabled: false
+  # FMDB Pro (models/staging/fmdb, tests/fmdb_*, source fmdb) is disabled until
+  # CAFC_DB.FMDB_RAW exists; fmdb-sync passes {fmdb_enabled: true}.
+  fmdb_enabled: false
 
 model-paths:    ["models"]
 seed-paths:     ["seeds"]
@@ -83,6 +86,10 @@ models:
         +enabled: "{{ var('reep_enabled', false) }}"   # same gate as reep: reads int_reep__cafc_player_ids
         +schema: WIKIMEDIA_RAW_STAGING
         +tags: [staging, reep]
+      fmdb:
+        +enabled: "{{ var('fmdb_enabled', false) }}"   # off until rollout, see vars
+        +schema: FMDB_RAW_STAGING
+        +tags: [staging, fmdb]
 
     canonical:
       dimensions:

@@ -1,0 +1,176 @@
+version: 2
+
+models:
+  - name: stg_fmdb__player_versions
+    description: "Every stored version of a men's FMDB player; valid_to null = current."
+    columns:
+      - name: fmdb_player_id
+        tests: [not_null]
+      - name: valid_from
+        tests: [not_null]
+  - name: stg_fmdb__players
+    description: "Latest version per men's FMDB player."
+    columns:
+      - name: fmdb_player_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__player_contracts
+    description: "Club contracts from the latest player version."
+    columns:
+      - name: fmdb_player_id
+        tests:
+          - not_null
+  - name: stg_fmdb__player_injuries
+    description: "Injury history from the latest player version."
+    columns:
+      - name: fmdb_player_id
+        tests:
+          - not_null
+  - name: stg_fmdb__player_moves
+    description: "Transfers and loans from the latest player version."
+    columns:
+      - name: fmdb_player_id
+        tests:
+          - not_null
+  - name: stg_fmdb__player_ca_pa_history
+    description: "CA/PA by date from historical values."
+    columns:
+      - name: fmdb_player_id
+        tests:
+          - not_null
+  - name: stg_fmdb__club_finances
+    description: "Club finance snapshots."
+    columns:
+      - name: fmdb_club_id
+        tests:
+          - not_null
+  - name: stg_fmdb__club_wage_history
+    description: "Club wage history entries."
+    columns:
+      - name: fmdb_club_id
+        tests:
+          - not_null
+  - name: stg_fmdb__club_kits
+    description: "Club kit parts with colours and SVG where fetched."
+    columns:
+      - name: fmdb_club_id
+        tests:
+          - not_null
+  - name: stg_fmdb__person_history
+    description: "Job history per person."
+    columns:
+      - name: fmdb_person_id
+        tests:
+          - not_null
+  - name: stg_fmdb__nation_player_appearances
+    description: "Nation squad periods by player."
+    columns:
+      - name: fmdb_period_id
+        tests:
+          - not_null
+  - name: stg_fmdb__player_appearances
+    description: "Player appearances by season, team and competition."
+    columns:
+      - name: fmdb_appearance_id
+        tests:
+          - unique
+          - not_null
+      - name: fmdb_player_id
+        tests:
+          - not_null
+  - name: stg_fmdb__clubs
+    description: "Latest version per men's club."
+    columns:
+      - name: fmdb_club_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__club_competitions
+    description: "Latest version per men's club competition."
+    columns:
+      - name: fmdb_club_competition_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__nation_competitions
+    description: "Latest version per men's nation competition."
+    columns:
+      - name: fmdb_nation_competition_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__officials
+    description: "Latest version per official."
+    columns:
+      - name: fmdb_official_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__stadiums
+    description: "Latest version per stadium."
+    columns:
+      - name: fmdb_stadium_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__formations
+    description: "Latest version per formation."
+    columns:
+      - name: fmdb_formation_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__coverage
+    description: "FMDB coverage counts per nation."
+    columns:
+      - name: fmdb_coverage_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_fmdb__persons
+    description: "Latest version per person at a men's club (or no club)."
+    columns:
+      - name: fmdb_person_id
+        tests:
+          - unique
+          - not_null
+  - name: int_fmdb__player_cafc
+    description: "FMDB player -> CAFC player id from CORE.PLAYER_IDENTITIES (SOURCE_SYSTEM = 'FMDB')."
+    columns:
+      - name: fmdb_player_id
+        tests: [unique, not_null]
+      - name: cafc_player_id
+        tests:
+          - not_null
+          - unique:
+              config:
+                severity: warn
+  - name: int_fmdb__club_squad_bridge
+    description: "FMDB club <-> CAFC squad on Wyscout id, one-to-one only."
+    columns:
+      - name: fmdb_club_id
+        tests:
+          - not_null
+          - unique:
+              config:
+                severity: warn
+      - name: cafc_squad_id
+        tests:
+          - unique:
+              config:
+                severity: warn
+  - name: int_fmdb__person_coach_bridge
+    description: "FMDB person <-> IMPECT coach on normalised name + DOB, one-to-one only."
+    columns:
+      - name: fmdb_person_id
+        tests:
+          - not_null
+          - unique:
+              config:
+                severity: warn
+      - name: impect_coach_id
+        tests:
+          - unique:
+              config:
+                severity: warn
