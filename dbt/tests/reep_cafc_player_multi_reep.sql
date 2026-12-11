@@ -1,4 +1,4 @@
-{{ config(severity='warn', tags=['reep']) }}
+{{ config(severity='warn', tags=['reep'], enabled=var('reep_enabled', false)) }}
 /*
   Lists CAFC players that resolve to more than one Reep player. They get no
   row in int_reep__cafc_player_ids; this warns so they can be reviewed

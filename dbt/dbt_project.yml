@@ -41,6 +41,12 @@ vars:
   # seasons it keeps IMPECT's downloaded season aggregates where they exist.
   impect_live_seasons: ['26/27', '2026', '2027']
 
+  # Reep crosswalk (models/staging/reep, tests/reep_*, sources reep + reep_ops)
+  # is disabled until CAFC_DB.REEP_RAW exists and fmdb-sync builds it. Flip to
+  # true at rollout (and pass it to fmdb-sync's dbt build):
+  #   dbt build --select tag:reep --vars '{reep_enabled: true}'
+  reep_enabled: false
+
 model-paths:    ["models"]
 seed-paths:     ["seeds"]
 snapshot-paths: ["snapshots"]
@@ -69,6 +75,7 @@ models:
         +schema: DVMS_RAW_STAGING   # views live alongside the raw they wrap
         +tags: [staging, dvms]
       reep:
+        +enabled: "{{ var('reep_enabled', false) }}"   # off until rollout, see vars
         +schema: REEP_RAW_STAGING   # staging default is IMPECT_RAW_STAGING; override
         +tags: [staging, reep]
 

@@ -1,4 +1,4 @@
-{{ config(severity='warn', tags=['reep']) }}
+{{ config(severity='warn', tags=['reep'], enabled=var('reep_enabled', false)) }}
 /*
   Fails (returns a row) when the last successful Reep check is over 10 days
   old, or there has never been one. Freshness is on the last successful

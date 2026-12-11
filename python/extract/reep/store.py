@@ -231,17 +231,22 @@ def insert_removals_sql(spec: TableSpec, stamp: str, load_id: str) -> str:
     """Currently-present rows that this release no longer carries.
 
     Entities are keyed by (REEP_ID, ROW_HASH): a changed entity removes its old
-    version. Rows of entities filtered out as women are skipped, not removed.
+    version. An entity re-tagged women is removed too (its men's/blank version
+    leaves current state, and the women version is never landed). Rows of the
+    other tables that belong to an entity filtered out as women are skipped,
+    not removed: staging drops them through its join to current entities.
     """
-    return (
+    sql = (
         f"INSERT INTO {SCHEMA}.REMOVALS (TABLE_NAME, ROW_KEY, REMOVED_IN_RELEASE) "
         f"SELECT {_lit(spec.name)}, {_key_object(spec, 'p')}, {_lit(stamp)} "
         f"FROM (SELECT DISTINCT {', '.join(f't.{c}' for c in spec.match)} "
         f"FROM ({_present_sql(spec)}) t) p "
         f"WHERE NOT EXISTS (SELECT 1 FROM ({_landing_sql(spec, load_id)}) n "
-        f"WHERE {_same(spec.match, 'n', 'p')}) "
-        f"AND NOT ({_women_exists(spec, 'p', load_id)})"
+        f"WHERE {_same(spec.match, 'n', 'p')})"
     )
+    if not spec.hashed:  # not ENTITIES
+        sql += f" AND NOT ({_women_exists(spec, 'p', load_id)})"
+    return sql
 
 
 def _insert_release_sql(release: Release, run_id: int, rows_bridges: int, rows_entities: int) -> str:

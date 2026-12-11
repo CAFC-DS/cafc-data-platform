@@ -18,6 +18,8 @@ sources:
       RELEASES. Only ids and names are stored.
     database: CAFC_DB
     schema: REEP_RAW
+    config:
+      enabled: "{{ var('reep_enabled', false) }}"   # off until rollout (dbt_project.yml vars)
 
     tables:
       - name: RELEASES
@@ -69,6 +71,8 @@ sources:
     description: "Platform run log used by the Reep freshness check (tests/reep_last_check_fresh.sql)."
     database: CAFC_DB
     schema: CORE
+    config:
+      enabled: "{{ var('reep_enabled', false) }}"
     tables:
       - name: INGESTION_RUNS
         description: "One row per extractor run. The Reep loader writes SOURCE_SYSTEM = 'REEP' and closes it SUCCESS (including an up-to-date run that loads nothing) or FAILED."

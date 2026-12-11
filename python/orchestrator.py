@@ -170,9 +170,13 @@ def step_dbt_build(*, select: str, target: str) -> None:
     and fail with "object does not exist" on a fresh target where the canonical
     models aren't built yet. Cautious only runs a test when *all* its parents
     are in the selection, so cross-layer tests defer to the final `dbt test`.
+
+    tag:reep is always excluded: Reep models are built and tested only by
+    fmdb-sync, so a Reep failure can't fail this pipeline.
     """
     dbt = REPO_ROOT / ".venv" / "bin" / "dbt"
-    cmd = [str(dbt), "build", "--select", select, "--target", target,
+    cmd = [str(dbt), "build", "--select", select, "--exclude", "tag:reep",
+           "--target", target,
            "--indirect-selection", "cautious",
            "--project-dir", str(DBT_PROJECT_DIR)]
     _run_subprocess(cmd, cwd=REPO_ROOT, label=f"dbt build {select}")
@@ -181,7 +185,8 @@ def step_dbt_build(*, select: str, target: str) -> None:
 def step_dbt_test(*, target: str) -> None:
     """Step 6 — invoke dbt test (separate from build for clearer error attribution)."""
     dbt = REPO_ROOT / ".venv" / "bin" / "dbt"
-    cmd = [str(dbt), "test", "--target", target, "--project-dir", str(DBT_PROJECT_DIR)]
+    cmd = [str(dbt), "test", "--exclude", "tag:reep", "--target", target,
+           "--project-dir", str(DBT_PROJECT_DIR)]
     _run_subprocess(cmd, cwd=REPO_ROOT, label="dbt test")
 
 

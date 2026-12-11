@@ -265,11 +265,21 @@ def test_i3_redirects_skip_women_on_either_side():
 def test_i4_removals_skip_entities_filtered_as_women():
     conn = landing_conn()
     commit_release(conn, RELEASE, LOAD_ID, run_id=1)
-    for table in ("ENTITIES", "BRIDGES", "PROVIDER_ALIASES", "OVERLAY_LINKS"):
+    for table in ("BRIDGES", "PROVIDER_ALIASES", "OVERLAY_LINKS"):
         sql = _removal_sql(conn, table)
         assert "e.REEP_ID = p.REEP_ID AND LOWER(TRIM(e.GENDER)) = 'women'" in sql, table
     sql = _removal_sql(conn, "REDIRECTS")
     assert "e.REEP_ID = p.FROM_ID" in sql and "e.REEP_ID = p.TO_ID" in sql
+
+
+def test_t5_i3_entity_retagged_women_is_removed():
+    # An entity re-tagged women must leave current state (spec: staging filters on
+    # the current gender), so ENTITIES removals do not skip women entities.
+    conn = landing_conn()
+    commit_release(conn, RELEASE, LOAD_ID, run_id=1)
+    sql = _removal_sql(conn, "ENTITIES")
+    assert "_LANDING_ENTITIES e WHERE e.LOAD_ID" not in sql
+    assert "LOWER(TRIM(e.GENDER)) = 'women'" not in sql
 
 
 def test_stamp_order_is_numeric():

@@ -7,9 +7,13 @@
 
   - Ids that are currently redirected (merged away) are excluded; their
     bridges are re-pointed at the surviving id in stg_reep__bridges_current.
-  - Filtered on the entity's *current* gender: women never pass, blank/NULL
-    gender is kept (coaches, matches, stages are mostly blank). An entity
-    re-tagged women later drops out here even though its raw rows stay.
+  - Filtered on gender: women never pass, blank/NULL gender is kept
+    (coaches, matches, stages are mostly blank). Women entities are never
+    landed, and when an entity is re-tagged women the loader writes a REMOVALS
+    row for its last men's/blank version, so it leaves current state here.
+    Its BRIDGES/aliases/overlay rows are not removed in raw; they drop out of
+    stg_reep__bridges_current through the inner join to this model. The
+    women filter below is a backstop.
   - gender is normalised to lower case, blank -> NULL.
 */
 
@@ -28,4 +32,8 @@ select
     first_release
 from entities
 where coalesce(lower(trim(gender)), '') <> 'women'
-  and reep_id not in (select from_id from {{ ref('stg_reep__redirects_current') }})
+  and not exists (
+      select 1
+      from {{ ref('stg_reep__redirects_current') }} as r
+      where r.from_id = entities.reep_id
+  )

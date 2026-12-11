@@ -18,9 +18,12 @@
 with recursive
 
 redirects as (
+    -- Self-redirects (from_id = to_id) are dropped up front: they are no-ops,
+    -- and kept they would make the id look redirected-but-unresolvable.
     select t.from_id, t.to_id
     from {{ source('reep', 'REDIRECTS') }} as t
     where {{ reep_present('t', 'REDIRECTS', ['FROM_ID', 'TO_ID']) }}
+      and t.from_id <> t.to_id
 ),
 
 ambiguous as (
@@ -33,8 +36,7 @@ ambiguous as (
 edges as (
     select distinct from_id, to_id
     from redirects
-    where from_id <> to_id
-      and from_id not in (select from_id from ambiguous)
+    where from_id not in (select from_id from ambiguous)
 ),
 
 chain (start_id, current_id, hops) as (

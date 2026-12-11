@@ -20,6 +20,7 @@ import yaml
 PROFILE = "cafc_data_platform"
 PRE_SELECT = "core_squads"   # fixture_matcher reads CORE.CORE_SQUADS
 MAIN_SELECT = "source:impect+ tag:skillcorner+"
+EXCLUDE = "tag:reep"   # Reep models/tests are built only by fmdb-sync, never here
 LOG_TAIL_CHARS = 4000
 
 
@@ -60,7 +61,7 @@ def run_dbt(select: str, project_dir: Path, profiles_dir: Path) -> DbtResult:
     if results_file.exists():
         results_file.unlink()
     proc = subprocess.run(
-        ["dbt", "build", "--target", "prod", "--select", select,
+        ["dbt", "build", "--target", "prod", "--select", select, "--exclude", EXCLUDE,
          "--project-dir", str(project_dir), "--profiles-dir", str(profiles_dir)],
         cwd=str(project_dir), capture_output=True, text=True, env=os.environ.copy(),
     )
