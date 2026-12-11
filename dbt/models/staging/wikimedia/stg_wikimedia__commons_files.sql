@@ -26,10 +26,8 @@ flat as (
         trim(regexp_replace(record:extmetadata:Artist:value::string, '<[^>]+>', '')) as artist,
         trim(regexp_replace(record:extmetadata:Credit:value::string, '<[^>]+>', '')) as credit,
         record:extmetadata:AttributionRequired:value::string as attribution_required,
-        coalesce(
-            record:extmetadata:DateTimeOriginal:value::string,
-            record:extmetadata:DateTime:value::string
-        ) as photo_date_raw
+        record:extmetadata:DateTimeOriginal:value::string as date_original_raw,
+        record:extmetadata:DateTime:value::string as date_raw
     from latest
 )
 
@@ -45,8 +43,12 @@ select
     artist,
     credit,
     attribution_required,
+    -- each candidate parsed on its own, so an unparseable DateTimeOriginal
+    -- falls back to DateTime
     coalesce(
-        try_to_date(regexp_substr(photo_date_raw, '^\\d{4}-\\d{2}-\\d{2}')),
-        try_to_date(regexp_substr(photo_date_raw, '^\\d{4}') || '-01-01')
+        try_to_date(regexp_substr(date_original_raw, '^\\d{4}-\\d{2}-\\d{2}')),
+        try_to_date(regexp_substr(date_original_raw, '^\\d{4}') || '-01-01'),
+        try_to_date(regexp_substr(date_raw, '^\\d{4}-\\d{2}-\\d{2}')),
+        try_to_date(regexp_substr(date_raw, '^\\d{4}') || '-01-01')
     ) as photo_date
 from flat

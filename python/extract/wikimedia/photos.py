@@ -56,6 +56,15 @@ RUNS = "CAFC_DB.CORE.INGESTION_RUNS"
 _QID_RE = re.compile(r"^Q\d+$")
 _FILEPATH = "Special:FilePath/"
 
+MAX_BATCH_BYTES = 500_000          # bound JSON per COMMONS_FILES insert statement
+GUARD_MIN_REMOVALS = 25            # removals up to this many always pass the guard
+GUARD_REMOVAL_RATIO = 0.1          # ... above it, more than 10% of current pairs fails
+
+
+class GuardError(Exception):
+    """Wikidata's answer looks implausible (empty batch / mass removal); nothing written."""
+
+
 _EMPTY = {"qids": 0, "with_image": 0, "new_pairs": 0, "removed_pairs": 0, "files_refreshed": 0}
 
 
@@ -140,8 +149,13 @@ def _file_name(value: str) -> str:
     return urllib.parse.unquote(tail).replace("_", " ")
 
 
-def p18_images(session, qids: list[str], batch: int = 400, sleep=time.sleep) -> dict[str, list[str]]:
-    """QID -> Commons file names (best-ranked P18 values); QIDs without a photo are absent."""
+def p18_images(session, qids: list[str], batch: int = 400, sleep=time.sleep,
+               empty_batches: list | None = None) -> dict[str, list[str]]:
+    """QID -> Commons file names (best-ranked P18 values); QIDs without a photo are absent.
+
+    empty_batches, when given, receives the QID list of every batch whose query
+    returned zero bindings (suspicious: a 200 with nothing may be a silent timeout).
+    """
     bad = [q for q in qids if not _QID_RE.match(q)]
     if bad:
         raise ValueError(f"not Wikidata item ids: {bad[:3]}")
@@ -156,7 +170,10 @@ def p18_images(session, qids: list[str], batch: int = 400, sleep=time.sleep) -> 
             data={"query": query, "format": "json"},
             headers={"Accept": "application/sparql-results+json"},
         )
-        for row in resp.json()["results"]["bindings"]:
+        bindings = resp.json()["results"]["bindings"]
+        if not bindings and empty_batches is not None:
+            empty_batches.append(list(chunk))
+        for row in bindings:
             qid = row["p"]["value"].rsplit("/", 1)[-1]
             out.setdefault(qid, set()).add(_file_name(row["img"]["value"]))
     return {q: sorted(files) for q, files in out.items()}
@@ -210,13 +227,33 @@ def _execute(conn, sql: str, params=None) -> None:
         cur.execute(sql, params)
 
 
+def _chunk_by_bytes(rows, budget: int, size, max_rows: int = INSERT_CHUNK):
+    """Group rows so each group's summed size() stays within budget (min one row)."""
+    group, used = [], 0
+    for row in rows:
+        n = size(row)
+        if group and (used + n > budget or len(group) >= max_rows):
+            yield group
+            group, used = [], 0
+        group.append(row)
+        used += n
+    if group:
+        yield group
+
+
 def _insert_values(conn, table: str, columns: list[str], rows: list[tuple], json_col: str | None = None):
-    """Chunked multi-row INSERT ... SELECT FROM VALUES; json_col is wrapped in PARSE_JSON."""
+    """Chunked multi-row INSERT ... SELECT FROM VALUES; json_col is wrapped in PARSE_JSON.
+
+    Binding is client-side, so every value lands in the SQL text: chunks are
+    capped by the bytes of bound strings (MAX_BATCH_BYTES), not just row count.
+    """
     if not rows:
         return
     select = ", ".join(f"PARSE_JSON({c})" if c == json_col else c for c in columns)
     marks = "(" + ", ".join(["%s"] * len(columns)) + ")"
-    for chunk in _chunks(rows, INSERT_CHUNK):
+    for chunk in _chunk_by_bytes(
+        rows, MAX_BATCH_BYTES, lambda r: sum(len(x) for x in r if isinstance(x, str))
+    ):
         sql = (
             f"INSERT INTO {RAW}.{table} ({', '.join(columns)}) "
             f"SELECT {select} FROM VALUES {', '.join([marks] * len(chunk))} "
@@ -258,12 +295,27 @@ def _refresh(conn, session, sleep, run_id: int, dry_run: bool) -> dict:
         log.info("no Reep players with a Wikidata id; nothing to check")
         return dict(_EMPTY)
 
-    fetched = p18_images(session, qids, sleep=sleep)
+    empty: list[list[str]] = []
+    fetched = p18_images(session, qids, sleep=sleep, empty_batches=empty)
     wanted = {(q, f) for q, files in fetched.items() for f in files}
     checked = set(qids)
     current = {(q, f) for q, f in _fetchall(conn, CURRENT_PAIRS_SQL) if q in checked}
     new_pairs = sorted(wanted - current)
     removed_pairs = sorted(current - wanted)
+
+    stored_qids = {q for q, _ in current}
+    for batch_qids in empty:
+        hit = sorted(stored_qids & set(batch_qids))
+        if hit:
+            raise GuardError(
+                f"Wikidata returned no images for a batch of {len(batch_qids)} QIDs, but "
+                f"{len(hit)} of them have stored pairs (e.g. {hit[:3]}); not writing removals"
+            )
+    if len(removed_pairs) > max(GUARD_MIN_REMOVALS, GUARD_REMOVAL_RATIO * len(current)):
+        raise GuardError(
+            f"{len(removed_pairs)} of {len(current)} current pairs would be removed "
+            f"(limit max({GUARD_MIN_REMOVALS}, {GUARD_REMOVAL_RATIO:.0%})); not writing"
+        )
 
     stored = {n: (h, age) for n, h, age in _fetchall(conn, LATEST_FILES_SQL)}
     to_fetch = sorted(

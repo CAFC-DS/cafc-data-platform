@@ -4,7 +4,7 @@
   One free-licensed photo reference per CAFC player. Chain: CAFC player ->
   Reep id (int_reep__cafc_player_ids) -> current Wikidata QID (OVERLAY_LINKS,
   not removed) -> current P18 file(s) (ENTITY_IMAGES minus later removals) ->
-  Commons licence data. A player whose QID lists several images gets the one
+  Commons licence data (free licences only, no NC/ND). A player whose QID lists several images gets the one
   with the newest photo_date, then the first file name. A file with no stored
   Commons record, or a non-free licence, is not shown. Image files are not
   stored; thumbnail_url is a Commons redirect that serves a 400px render.
@@ -55,7 +55,7 @@ candidates as (
       on ci.qid = q.qid
     join {{ ref('stg_wikimedia__commons_files') }} as f
       on f.file_name = ci.file_name
-    where regexp_like(f.license_short_name, '^(CC0|CC BY|CC BY-SA|Public domain|GFDL).*', 'i')
+    where {{ wikimedia_free_licence('f.license_short_name') }}
 )
 
 select
@@ -63,8 +63,13 @@ select
     qid,
     file_name,
     image_url,
+    -- file name URL-encoded: % first, then space -> _, then the characters that
+    -- would break the query string or path
     'https://commons.wikimedia.org/wiki/Special:FilePath/'
-        || replace(file_name, ' ', '_') || '?width=400' as thumbnail_url,
+        || replace(replace(replace(replace(replace(replace(replace(
+               file_name, '%', '%25'), ' ', '_'), '?', '%3F'), '&', '%26'),
+               '+', '%2B'), '"', '%22'), '#', '%23')
+        || '?width=400' as thumbnail_url,
     description_url,
     width,
     height,

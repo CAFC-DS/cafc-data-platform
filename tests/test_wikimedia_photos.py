@@ -236,9 +236,11 @@ def test_removals_only_for_checked_qids():
 
 
 def test_qid_that_lost_all_images_is_removed():
-    conn = Conn(qids=["Q1"], current_pairs=[("Q1", "x.jpg")])
-    out = photos.run(conn=conn, session=FakeSession(), sleep=noop_sleep)
-    assert out["removed_pairs"] == 1 and out["with_image"] == 0
+    conn = Conn(qids=["Q1", "Q2"], current_pairs=[("Q1", "x.jpg")])
+    sess = FakeSession(sparql=lambda q: {"Q2": ["y.jpg"]},
+                       commons=lambda t: commons_payload({x: {"url": "u"} for x in t}))
+    out = photos.run(conn=conn, session=sess, sleep=noop_sleep)
+    assert out["removed_pairs"] == 1 and out["with_image"] == 1
 
 
 def test_commons_refetch_only_new_or_older_than_90_days():
@@ -318,3 +320,64 @@ def test_dry_run_writes_nothing():
     out = photos.run(conn=conn, dry_run=True, session=sess, sleep=noop_sleep)
     assert out["new_pairs"] == 1
     assert not [s for s in conn.sql() if s.startswith(("INSERT", "UPDATE", "BEGIN"))]
+
+
+# --- review round 1 ----------------------------------------------------------
+
+def test_empty_batch_with_stored_pairs_fails_before_begin():
+    conn = Conn(qids=["Q1", "Q2"], current_pairs=[("Q1", "x.jpg")])
+    with pytest.raises(photos.GuardError):
+        photos.run(conn=conn, session=FakeSession(), sleep=noop_sleep)  # empty result
+    assert "BEGIN" not in conn.sql()
+    closes = [p for s, p in conn.stmts if s.startswith("UPDATE CAFC_DB.CORE.INGESTION_RUNS")]
+    assert closes[0]["status"] == "FAILED"
+
+
+def test_empty_batch_without_stored_pairs_is_fine():
+    conn = Conn(qids=["Q1"], current_pairs=[])
+    out = photos.run(conn=conn, session=FakeSession(), sleep=noop_sleep)
+    assert out["with_image"] == 0
+
+
+def test_p18_reports_empty_batches():
+    sess = FakeSession(sparql=lambda q: {"Q1": ["a.jpg"]})
+    empty = []
+    photos.p18_images(sess, ["Q1", "Q2", "Q3"], batch=1, sleep=noop_sleep, empty_batches=empty)
+    assert empty == [["Q2"], ["Q3"]]
+
+
+def test_large_removal_ratio_fails_before_begin():
+    pairs = [(f"Q{i}", f"f{i}.jpg") for i in range(1, 101)]
+    keep = {"Q1": ["f1.jpg"], "Q2": ["f2.jpg"], "Q3": ["f3.jpg"]}
+    conn = Conn(qids=[q for q, _ in pairs], current_pairs=pairs)
+    sess = FakeSession(sparql=lambda q: keep,
+                       commons=lambda t: commons_payload({x: {"url": "u"} for x in t}))
+    with pytest.raises(photos.GuardError):
+        photos.run(conn=conn, session=sess, sleep=noop_sleep)
+    assert "BEGIN" not in conn.sql()
+
+
+def test_small_absolute_removals_pass_guard():
+    pairs = [(f"Q{i}", f"f{i}.jpg") for i in range(1, 11)]
+    conn = Conn(qids=["Q1", "Q2"], current_pairs=pairs[:2] + [("Q1", "old.jpg")])
+    sess = FakeSession(sparql=lambda q: {"Q1": ["f1.jpg"], "Q2": ["f2.jpg"]},
+                       commons=lambda t: commons_payload({x: {"url": "u"} for x in t}))
+    assert photos.run(conn=conn, session=sess, sleep=noop_sleep)["removed_pairs"] == 1
+
+
+def test_commons_insert_chunks_by_byte_budget():
+    rows = [(f"f{i}", "x" * 1000, "h", "l") for i in range(10)]
+    chunks = list(photos._chunk_by_bytes(rows, budget=3500, size=lambda r: len(r[1])))
+    assert [len(c) for c in chunks] == [3, 3, 3, 1]
+    big = [("a", "y" * 9000, "h", "l"), ("b", "z", "h", "l")]
+    assert [len(c) for c in photos._chunk_by_bytes(big, budget=100, size=lambda r: len(r[1]))] == [1, 1]
+
+
+def test_commons_inserts_split_when_records_are_large():
+    info = {"url": "u", "blob": "x" * 300_000}
+    conn = Conn(qids=["Q1"])
+    sess = FakeSession(sparql=lambda q: {"Q1": ["a.jpg", "b.jpg", "c.jpg"]},
+                       commons=lambda t: commons_payload({x: info for x in t}))
+    photos.run(conn=conn, session=sess, sleep=noop_sleep)
+    assert len(inserts(conn, "COMMONS_FILES")) == 3
+    assert all(len(p[1]) < 600_000 for _, p in inserts(conn, "COMMONS_FILES"))
