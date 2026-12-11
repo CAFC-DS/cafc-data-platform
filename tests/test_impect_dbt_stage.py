@@ -79,7 +79,7 @@ def test_command_line(monkeypatch, tmp_path):
     assert argv[:6] == ["dbt", "build", "--target", "prod", "--select", "core_squads"]
     assert "--profiles-dir" in argv and "--project-dir" in argv
     # Reep is built only by fmdb-sync: impect-sync always excludes it.
-    assert argv[argv.index("--exclude") + 1] == "tag:reep"
+    assert argv[argv.index("--exclude") + 1] == "tag:reep tag:fmdb"
 
 
 def test_models_skipped_by_a_failing_test_are_not_ok(tmp_path, monkeypatch):

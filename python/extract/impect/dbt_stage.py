@@ -1,81 +1,23 @@
-"""dbt step of the impect-sync run.
-
-The prod profile is written at start-up from the service's Snowflake
-variables, with the key as PEM text (``private_key``), so no key file is in
-the image. A dbt test failure on its own is reported but doesn't fail the run;
-a model, seed or snapshot error does, and so does a model dbt skipped because a
-test upstream of it failed.
-"""
+"""dbt step of the impect-sync run; the runner itself is shared (python/dbt_runner.py)."""
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-from dataclasses import dataclass
+import subprocess  # noqa: F401  (tests patch dbt_stage.subprocess.run)
 from pathlib import Path
 from typing import Mapping
 
-import yaml
+from python.dbt_runner import DbtResult, run_dbt as _run_dbt, write_profiles as _write_profiles
 
-PROFILE = "cafc_data_platform"
+__all__ = ["DbtResult", "MAIN_SELECT", "PRE_SELECT", "EXCLUDE", "write_profiles", "run_dbt"]
+
 PRE_SELECT = "core_squads"   # fixture_matcher reads CORE.CORE_SQUADS
 MAIN_SELECT = "source:impect+ tag:skillcorner+"
-EXCLUDE = "tag:reep"   # Reep models/tests are built only by fmdb-sync, never here
-LOG_TAIL_CHARS = 4000
-
-
-@dataclass
-class DbtResult:
-    ok: bool
-    model_errors: int
-    test_failures: int
-    log_tail: str
-    models_skipped: int = 0
+EXCLUDE = "tag:reep tag:fmdb"   # Reep and FMDB models are built only by fmdb-sync
+QUERY_TAG = "dbt:prod:railway-impect-sync"
 
 
 def write_profiles(path: Path, env: Mapping[str, str]) -> None:
-    prod = {
-        "type": "snowflake",
-        "account": env["SNOWFLAKE_ACCOUNT"],
-        "user": env["SNOWFLAKE_USER"],
-        "private_key": env["SNOWFLAKE_PRIVATE_KEY"].replace("\\n", "\n"),
-        "role": env.get("SNOWFLAKE_ROLE", ""),
-        "warehouse": env["SNOWFLAKE_WAREHOUSE"],
-        "database": env.get("SNOWFLAKE_DATABASE", "CAFC_DB"),
-        "schema": "PROD",   # generate_schema_name uses each model's +schema on the prod target
-        "threads": 8,
-        "client_session_keep_alive": False,
-        "query_tag": "dbt:prod:railway-impect-sync",
-    }
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        yaml.safe_dump({PROFILE: {"target": "prod", "outputs": {"prod": prod}}}, f, sort_keys=False)
-    os.chmod(path, 0o600)
+    _write_profiles(path, env, QUERY_TAG)
 
 
 def run_dbt(select: str, project_dir: Path, profiles_dir: Path) -> DbtResult:
-    project_dir = Path(project_dir)
-    results_file = project_dir / "target" / "run_results.json"
-    if results_file.exists():
-        results_file.unlink()
-    proc = subprocess.run(
-        ["dbt", "build", "--target", "prod", "--select", select, "--exclude", EXCLUDE,
-         "--project-dir", str(project_dir), "--profiles-dir", str(profiles_dir)],
-        cwd=str(project_dir), capture_output=True, text=True, env=os.environ.copy(),
-    )
-    tail = ((proc.stdout or "") + (proc.stderr or ""))[-LOG_TAIL_CHARS:]
-    if not results_file.exists():   # dbt failed before running anything
-        return DbtResult(ok=False, model_errors=0, test_failures=0, log_tail=tail)
-    results = json.loads(results_file.read_text()).get("results", [])
-    model_errors = sum(1 for r in results
-                       if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "error")
-    test_failures = sum(1 for r in results
-                        if str(r.get("unique_id", "")).startswith("test.") and r.get("status") in ("fail", "error"))
-    # Under dbt build a failing error-severity test skips everything downstream of it,
-    # so a skipped model means CORE didn't refresh: that fails the stage too.
-    models_skipped = sum(1 for r in results
-                         if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "skipped")
-    return DbtResult(ok=model_errors == 0 and models_skipped == 0, model_errors=model_errors,
-                     test_failures=test_failures, log_tail=tail, models_skipped=models_skipped)
+    return _run_dbt(select, project_dir, profiles_dir, exclude=EXCLUDE)
