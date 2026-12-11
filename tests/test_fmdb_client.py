@@ -21,8 +21,8 @@ class FakeSession:
         self.responses = list(responses)
         self.calls = []
 
-    def get(self, url, params=None, headers=None, timeout=None):
-        self.calls.append({"url": url, "params": dict(params or {}), "headers": dict(headers or {}), "timeout": timeout})
+    def get(self, url, params=None, headers=None, timeout=None, allow_redirects=True):
+        self.calls.append({"allow_redirects": allow_redirects, "url": url, "params": dict(params or {}), "headers": dict(headers or {}), "timeout": timeout})
         r = self.responses.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -143,3 +143,65 @@ def test_get_text_same_auth_and_retries():
 def test_redact():
     assert redact(f"a {KEY} b {KEY}", KEY) == "a *** b ***"
     assert redact("abc", "") == "abc"
+
+
+def test_get_text_off_host_url_raises_without_request():
+    c, s, _ = make([FakeResponse(200, text="x")])
+    for url in ["https://evil.example.com/kit/a.svg", "https://api.fmdb.pro.evil.com/a.svg", "https://user@evil.com/a.svg"]:
+        with pytest.raises(FmdbError):
+            c.get_text(url)
+    assert s.calls == []
+
+
+def test_get_text_http_url_raises_without_request():
+    c, s, _ = make([FakeResponse(200, text="x")])
+    with pytest.raises(FmdbError):
+        c.get_text("http://api.fmdb.pro/api/kit/a.svg")
+    assert s.calls == []
+
+
+def test_redirects_not_followed_and_3xx_is_error():
+    c, s, _ = make([FakeResponse(302, text="moved")])
+    with pytest.raises(FmdbError) as ei:
+        c.get("players")
+    assert "302" in str(ei.value)
+    assert len(s.calls) == 1
+    assert s.calls[0]["allow_redirects"] is False
+
+
+def test_allow_redirects_false_on_get_text():
+    c, s, _ = make([FakeResponse(200, text="<svg/>")])
+    c.get_text("https://api.fmdb.pro/api/kit/a.svg")
+    assert s.calls[0]["allow_redirects"] is False
+
+
+def test_non_requests_exception_wrapped_and_redacted():
+    c, _, _ = make([RuntimeError(f"boom {KEY}")] * 6)
+    with pytest.raises(FmdbError) as ei:
+        c.get("players")
+    assert KEY not in str(ei.value) and "***" in str(ei.value)
+
+
+def _tb(exc):
+    import traceback
+    return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+
+
+def test_no_cause_or_context_and_key_absent_from_traceback_connection_error():
+    c, _, _ = make([requests.ConnectionError(f"x {KEY}")] * 6)
+    with pytest.raises(FmdbError) as ei:
+        c.get("players")
+    assert ei.value.__cause__ is None and ei.value.__context__ is None
+    assert KEY not in _tb(ei.value)
+
+
+def test_no_cause_or_context_and_key_absent_from_traceback_invalid_json():
+    class BadJson(FakeResponse):
+        def json(self):
+            raise ValueError(f"bad json {KEY}")
+
+    c, _, _ = make([BadJson(200)])
+    with pytest.raises(FmdbError) as ei:
+        c.get("players")
+    assert ei.value.__cause__ is None and ei.value.__context__ is None
+    assert KEY not in _tb(ei.value)
