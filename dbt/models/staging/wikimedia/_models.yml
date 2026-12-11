@@ -1,0 +1,34 @@
+version: 2
+
+# ============================================================================
+# Wikimedia player photo references (spec:
+# docs/superpowers/specs/2026-12-10-reep-crosswalk-design.md, "Player photos").
+# Enabled together with the Reep models (reep_enabled var).
+# ============================================================================
+
+models:
+
+  - name: stg_wikimedia__commons_files
+    description: "Latest Commons imageinfo per file: image and description URLs, size, mime, licence, author (HTML stripped), photo date."
+    columns:
+      - name: file_name
+        tests: [unique, not_null]
+      - name: photo_date
+        description: "Leading date of DateTimeOriginal (fallback DateTime); NULL when it doesn't parse."
+
+  - name: int_cafc_player_photos
+    description: >
+      One free-licensed photo reference per CAFC player (current Wikidata image
+      only). credit_line is ready to display; CC BY and CC BY-SA require it.
+    columns:
+      - name: cafc_player_id
+        tests: [unique, not_null]
+      - name: qid
+        tests: [not_null]
+      - name: license_short_name
+        description: "Free licences only (CC0, CC BY*, CC BY-SA*, Public domain, GFDL); enforced by tests/wikimedia_photo_free_licence.sql."
+        tests: [not_null]
+      - name: thumbnail_url
+        tests: [not_null]
+      - name: credit_line
+        tests: [not_null]
