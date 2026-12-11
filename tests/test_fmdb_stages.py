@@ -138,7 +138,8 @@ def test_women_filtered_entities_fetch_female_ids(fake_store, name, ref):
 def test_history_uses_stored_watermark_and_records_new_max(fake_store):
     fake_store["wm"] = 1_000_000_000_000
     client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 1_000_000_500_000},
-                                                     {"id": 2, "updated": 1_000_000_900_000}]]})
+                                                     {"id": 2, "updated": 1_000_000_900_000}]]},
+                        counts={"historicalValues": 2})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
     call = next(c for c in client.calls if c[0] == "iter_pages")
     assert call[2]["updatedMajorThan"] == str(1_000_000_000_000 - 86_400_000)
@@ -149,14 +150,15 @@ def test_history_uses_stored_watermark_and_records_new_max(fake_store):
 
 def test_history_keeps_watermark_when_nothing_new(fake_store):
     fake_store["wm"] = 5
-    client = FakeClient(pages={"historicalValues": []})
+    client = FakeClient(pages={"historicalValues": []}, counts={"historicalValues": 0})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
     assert fake_store["commits"][0]["watermark"] == 5
 
 
 def test_history_full_history_ignores_watermark(fake_store):
     fake_store["wm"] = 5
-    client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 9}]]})
+    client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 9}]]},
+                        counts={"historicalValues": 1})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5,
                        api_version="1", full_history=True)
     call = next(c for c in client.calls if c[0] == "iter_pages")
@@ -247,3 +249,39 @@ def test_kits_dry_run_fetches_nothing():
     assert stages.load_kits(client, conn, SCHEMA, run_id=5, max_per_run=3, dry_run=True) == 3
     assert not [c for c in client.calls if c[0] == "get_text"]
     assert not conn.find(r"^(INSERT|BEGIN)")
+
+
+def test_min_row_ratio_read_from_env(fake_store, monkeypatch):
+    seen = {}
+    orig = stages.commit_entity
+
+    def spy(*a, **kw):
+        seen["min_ratio"] = kw.get("min_ratio")
+        return orig(*a, **kw)
+
+    monkeypatch.setattr(stages, "commit_entity", spy)
+    monkeypatch.setenv("FMDB_MIN_ROW_RATIO", "0.75")
+    client = FakeClient(pages={"players": [[{"id": 1}]]})
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES["players"], run_id=5, api_version="1")
+    assert seen["min_ratio"] == 0.75
+
+
+def test_history_short_pull_does_not_commit_or_advance_watermark(fake_store):
+    fake_store["wm"] = 5
+    # API says 3 records match, continuation stopped after 2
+    client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 900}, {"id": 2, "updated": 950}]]},
+                        counts={"historicalValues": 3})
+    with pytest.raises(stages.GuardError, match="historical_values"):
+        stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
+    assert not fake_store["commits"]
+    count_call = next(c for c in client.calls if c[0] == "count")
+    pull_call = next(c for c in client.calls if c[0] == "iter_pages")
+    assert count_call[2] == pull_call[2]  # same filter, so like is compared with like
+
+
+def test_history_full_count_commits(fake_store):
+    fake_store["wm"] = 5
+    client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 900}]]},
+                        counts={"historicalValues": 1})
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
+    assert fake_store["commits"][0]["watermark"] == 900

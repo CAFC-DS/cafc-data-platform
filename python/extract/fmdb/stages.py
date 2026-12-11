@@ -20,6 +20,7 @@ from datetime import date, datetime, timezone
 from python.extract.fmdb.entities import Entity, appearance_seasons, history_params
 from python.extract.fmdb.store import (
     EntityResult,
+    GuardError,
     Landing,
     _execute,
     _fetch_one,
@@ -57,6 +58,10 @@ def _pulls(entity: Entity, conn, schema: str, full_history: bool, today: date) -
     return [dict(entity.params)]
 
 
+def _min_ratio() -> float:
+    return float(os.environ.get("FMDB_MIN_ROW_RATIO") or 0.9)
+
+
 def _womens_ids(client, entity: Entity) -> set[str] | None:
     for flag, (endpoint, params) in _WOMENS_SOURCE.items():
         if getattr(entity, flag):
@@ -82,6 +87,9 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
     started = _now()
     pulls = _pulls(entity, conn, schema, full_history, today)
     womens = _womens_ids(client, entity)
+    # Incremental pulls advance a watermark, so a pull whose continuation stops early
+    # would skip the unfetched records for good: compare with the API's own count.
+    expected = client.count(entity.endpoint, pulls[0]) if entity.mode == "incremental" else None
     load_id = str(uuid.uuid4())
     landing = Landing(conn, schema, entity, load_id)
     fetched = 0
@@ -96,6 +104,10 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
                         max_updated = int(u)
             landing.write_page(page)
 
+    if expected is not None and fetched < expected:
+        raise GuardError(f"{entity.name}: fetched {fetched} of {expected} matching records; "
+                         "not committing, watermark unchanged")
+
     watermark = None
     if entity.mode == "incremental":
         watermark = max_updated if max_updated is not None else (
@@ -103,7 +115,8 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
 
     res = commit_entity(conn, schema, entity, load_id, run_id=run_id, api_version=api_version,
                         rows_fetched=fetched, full=entity.mode == "full",
-                        watermark=watermark, started_at=started, womens_ids=womens)
+                        min_ratio=_min_ratio(), watermark=watermark, started_at=started,
+                        womens_ids=womens)
     log.info("%s: %d fetched, %d new versions", entity.name, res.rows_fetched, res.rows_new_version)
     return res
 
