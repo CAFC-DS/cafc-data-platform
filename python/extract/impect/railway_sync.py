@@ -11,7 +11,8 @@ Stages, in order (docs/superpowers/specs/2026-12-09-impect-weekly-refresh-design
   dbt_pre            dbt build of core_squads (the fixture matcher reads it)
   identity_fixtures  link new IMPECT fixtures to CAFC ids
   drain              queue workers: events, match info, KPIs, Championship set pieces
-  season             Sundays only: season KPIs and squad ratings
+  season             Sundays only: squad season KPIs and squad ratings (player season
+                     KPIs are built in dbt from match KPIs)
   dbt                dbt build --target prod --select source:impect+ tag:skillcorner+
 
 If catalogue or master fails, every later stage except drain is skipped (the
