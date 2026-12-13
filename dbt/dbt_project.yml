@@ -36,6 +36,11 @@ vars:
   #   dbt build --vars 'include_womens_competitions: true'
   include_womens_competitions: false
 
+  # Seasons the weekly impect-sync keeps current (its SYNC_SEASONS). In these,
+  # core_player_iteration_kpis builds season KPIs from match KPIs; in older
+  # seasons it keeps IMPECT's downloaded season aggregates where they exist.
+  impect_live_seasons: ['26/27', '2026', '2027']
+
 model-paths:    ["models"]
 seed-paths:     ["seeds"]
 snapshot-paths: ["snapshots"]

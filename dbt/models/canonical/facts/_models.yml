@@ -63,7 +63,8 @@ models:
   # are particularly valuable: standardized against IMPECT's cross-league
   # comparison population, so they let you compare a player in Eredivisie 2
   # to a player in League One on the same scale. Not recomputable from
-  # match-level data alone.
+  # match-level data alone. Exception: core_player_iteration_kpis is built
+  # from match-level KPIs wherever we have them (see its model header).
   # ============================================================================
 
   - name: core_squad_iteration_kpis
@@ -107,7 +108,7 @@ models:
         tests: [not_null]
 
   - name: core_player_iteration_kpis
-    description: "Per-(player, season, squad, kpi) IMPECT season averages across all 708 iterations. The primary cross-league recruitment building block. Grain includes cafc_squad_id because a player can play for multiple squads in one season (mid-season transfers)."
+    description: "Per-(player, season, squad, position, kpi) season values on IMPECT's season-KPI scale. Built from match-level KPIs (sum / match share) for every iteration with match data, and from IMPECT's downloaded season aggregates (frozen history) for older iterations without match data; value_source says which. Grain includes cafc_squad_id (mid-season transfers) and position_code (IMPECT reports each position separately)."
     columns:
       - name: cafc_player_id
         tests:
@@ -134,6 +135,13 @@ models:
         tests: [not_null]
       - name: position_code
         description: "IMPECT position code from the season (e.g. CENTRAL_DEFENDER, GOALKEEPER)."
+      - name: value_source
+        description: "MATCH_KPIS (built from match-level KPIs) or IMPECT_SEASON (IMPECT's downloaded season aggregate, for iterations with no match data)."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['MATCH_KPIS', 'IMPECT_SEASON']
 
   - name: core_player_iteration_scores
     description: "Per-(player, season, squad, playerScoreId) IMPECT standardized player scores. Most useful table for cross-league recruitment comparison — same player across multiple seasons, multiple players across one league on a standardized scale."
