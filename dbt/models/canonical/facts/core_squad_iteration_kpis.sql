@@ -14,7 +14,11 @@
     - cafc_season_id comes from core_seasons.
 */
 
-{{ config(materialized='table') }}
+{{ config(
+    materialized='table',
+    copy_grants=true,
+    post_hook=["{{ restore_recruitment_app_select(this) }}"]
+) }}
 
 with stg as (
     select * from {{ ref('stg_impect__iteration_squad_kpis') }}
