@@ -24,7 +24,7 @@ import os
 import re
 import sys
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
@@ -72,7 +72,34 @@ def _key(p: FmdbPlayer) -> tuple[str, date] | None:
 
 def classify(players: list[FmdbPlayer], overrides: dict[str, int],
              wyscout_to_cafc: dict[str, set[int]], reep_wyscout_to_cafc: dict[str, set[int]],
-             name_dob_to_cafc: dict[tuple[str, date], set[int]]) -> list[LinkDecision]:
+             name_dob_to_cafc: dict[tuple[str, date], set[int]],
+             already_linked: set[int] | frozenset = frozenset()) -> list[LinkDecision]:
+    out = _classify_each(players, overrides, wyscout_to_cafc, reep_wyscout_to_cafc,
+                         name_dob_to_cafc)
+    return _one_to_one(out, set(already_linked))
+
+
+def _one_to_one(decisions: list[LinkDecision], already_linked: set[int]) -> list[LinkDecision]:
+    """A CAFC player gets at most one FMDB link: a CAFC id already linked to FMDB, or
+    chosen by more than one decision in this run, is not linked (overrides excepted)."""
+    chosen = Counter(d.cafc_player_id for d in decisions
+                     if d.outcome in LINKS and d.cafc_player_id is not None)
+    out = []
+    for d in decisions:
+        cid = d.cafc_player_id
+        if d.outcome in LINKS and d.outcome != "OVERRIDE" and cid is not None:
+            if cid in already_linked:
+                d = LinkDecision(d.fmdb, "AMBIGUOUS", None, [cid],
+                                 "CAFC player already linked to another FMDB id")
+            elif chosen[cid] > 1:
+                d = LinkDecision(d.fmdb, "AMBIGUOUS", None, [cid],
+                                 "several FMDB players resolve to this CAFC player")
+        out.append(d)
+    return out
+
+
+def _classify_each(players, overrides, wyscout_to_cafc, reep_wyscout_to_cafc,
+                   name_dob_to_cafc) -> list[LinkDecision]:
     out = []
     for p in players:
         if p.fmdb_id in overrides:
@@ -121,16 +148,24 @@ def _rows(cur, sql: str, params: dict | None = None) -> list:
 
 
 def _players_sql(raw: str) -> str:
+    # Latest version first, then the men-only filter, so a record whose latest version
+    # is not 'Male' is left out rather than linked from an older version.
     return (
         "SELECT p.FMDB_ID, p.RECORD:name::varchar, p.RECORD:commonName::varchar, "
         "TRY_TO_DATE(LEFT(p.RECORD:dateOfBirth::varchar, 10)), "
         "NULLIF(TRIM(p.RECORD:externalIds:hudlWyscoutId::varchar), '') "
-        f"FROM CAFC_DB.{raw}.PLAYERS p "
+        f"FROM (SELECT FMDB_ID, RECORD FROM CAFC_DB.{raw}.PLAYERS "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY FMDB_ID ORDER BY LOADED_AT DESC, LOAD_ID DESC) = 1) p "
         "WHERE p.RECORD:sex::varchar = 'Male' "
         "AND NOT EXISTS (SELECT 1 FROM CAFC_DB.CORE.PLAYER_IDENTITIES i "
-        "WHERE i.SOURCE_SYSTEM = 'FMDB' AND i.SOURCE_PLAYER_ID = p.FMDB_ID) "
-        "QUALIFY ROW_NUMBER() OVER (PARTITION BY FMDB_ID ORDER BY LOADED_AT DESC, LOAD_ID DESC) = 1"
+        "WHERE i.SOURCE_SYSTEM = 'FMDB' AND i.SOURCE_PLAYER_ID = p.FMDB_ID)"
     )
+
+
+def _fmdb_linked(cur) -> set[int]:
+    return {int(r[0]) for r in _rows(cur,
+        "SELECT DISTINCT CAFC_PLAYER_ID FROM CAFC_DB.CORE.PLAYER_IDENTITIES "
+        "WHERE SOURCE_SYSTEM = 'FMDB'") if r[0] is not None}
 
 
 def _index(rows) -> dict:
@@ -254,7 +289,7 @@ def run(conn=None, dry_run: bool = True, run_id: int | None = None, max_new: int
             players = [FmdbPlayer(str(r[0]), r[1], r[2], r[3], str(r[4]) if r[4] is not None else None)
                        for r in _rows(cur, _players_sql(raw))]
             decisions = classify(players, fetch_overrides(cur, SOURCE), _wyscout_index(cur),
-                                 _reep_index(cur, now), _name_dob_index(cur))
+                                 _reep_index(cur, now), _name_dob_index(cur), _fmdb_linked(cur))
             counts: dict = {o: 0 for o in OUTCOMES}
             for d in decisions:
                 counts[d.outcome] += 1

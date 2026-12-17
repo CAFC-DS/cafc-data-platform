@@ -72,6 +72,39 @@ def test_no_match_is_none_never_mint():
     assert "MINT" not in " ".join(fl.OUTCOMES)
 
 
+def test_two_fmdb_players_on_one_cafc_player_are_ambiguous():
+    # FMDB duplicates: same Wyscout id on two FMDB records -> neither is linked
+    out = classify([P("f1", wid="w1"), P("f2", wid="w1")], overrides={},
+                   wyscout_to_cafc={"w1": {100}}, reep_wyscout_to_cafc={}, name_dob_to_cafc={})
+    assert [d.outcome for d in out] == ["AMBIGUOUS", "AMBIGUOUS"]
+    assert all(d.cafc_player_id is None and d.candidates == [100] for d in out)
+
+
+def test_cafc_player_already_linked_to_fmdb_is_not_linked_again():
+    d = classify([P("f9", wid="w1")], overrides={}, wyscout_to_cafc={"w1": {100}},
+                 reep_wyscout_to_cafc={}, name_dob_to_cafc={}, already_linked={100})[0]
+    assert d.outcome == "AMBIGUOUS" and d.cafc_player_id is None and d.candidates == [100]
+
+
+def test_override_still_wins_over_one_to_one_check():
+    out = classify([P("f1", wid="w1"), P("f2", wid="w1")], overrides={"f1": 100},
+                   wyscout_to_cafc={"w1": {100}}, reep_wyscout_to_cafc={}, name_dob_to_cafc={})
+    assert [d.outcome for d in out] == ["OVERRIDE", "AMBIGUOUS"]
+
+
+def test_run_reads_existing_fmdb_links():
+    conn = conn_for()
+    conn.many[r"SELECT DISTINCT CAFC_PLAYER_ID FROM CAFC_DB\.CORE\.PLAYER_IDENTITIES"] = [(100,)]
+    res = fl.run(conn=conn, dry_run=True)
+    assert conn.find(r"SELECT DISTINCT CAFC_PLAYER_ID FROM CAFC_DB\.CORE\.PLAYER_IDENTITIES WHERE SOURCE_SYSTEM = 'FMDB'")
+    assert res["AMBIGUOUS"] >= 1
+
+
+def test_players_read_filters_sex_after_latest_version():
+    sql = fl._players_sql("FMDB_RAW")
+    assert sql.index("QUALIFY") < sql.index("'Male'")
+
+
 # --- run() with a fake connection ---------------------------------------------------
 
 class Conn:
