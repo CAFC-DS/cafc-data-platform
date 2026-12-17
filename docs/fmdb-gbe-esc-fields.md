@@ -106,16 +106,20 @@ So a pill can show which criteria a player meets and how far short they are.
   `permanentClubContract:noWorkPermit` (false for every player in the sample).
 - **Homegrown:** `homegrownStatus`, a boolean (1,502 true).
 
-## Three examples
+## Four examples
 
-| | English player (Championship) | EU passport at a Championship club | South American youth |
-|---|---|---|---|
-| Player | Jamie Jones, 37, Southampton | Martín Payero, 28, Watford | Aarón Anselmino, 21, Chelsea |
-| Nationality | England | Argentina + Italy (`isEUCitizen` true) | Argentina |
-| GBE | `EXEMPT` (nationality), no points | `PASS`, 16/60 points | `PASS`, 19/60 points |
-| GBE breakdown | — | domestic minutes 6, current league quality 10 | domestic minutes 6, last club league 1, current league quality 12 |
-| ESC | `EXEMPT` (UK nationality) | `NOT_APPLICABLE` (born before 2003) | `ELIGIBLE`: youth player who met `continentalCompetition` and `domesticSeniorCompetition` |
-| Homegrown | true | false | false |
+| | English player (Championship) | EU national at a Championship club | EU passport holder at a Championship club | South American youth |
+|---|---|---|---|---|
+| Player | Jamie Jones, 37, Southampton | Nicolas Schmid, 29, Portsmouth | Martín Payero, 28, Watford | Aarón Anselmino, 21, Chelsea |
+| Nationality | England | Austria (`isEUCitizen` true) | Argentina + Italy (`isEUCitizen` true) | Argentina |
+| GBE | `EXEMPT` (nationality), no points | `PASS`, 19/60 points | `PASS`, 16/60 points | `PASS`, 19/60 points |
+| GBE breakdown | — | domestic minutes 9, current league quality 10 | domestic minutes 6, current league quality 10 | domestic minutes 6, last club league 1, current league quality 12 |
+| ESC | `EXEMPT` (UK nationality) | `NOT_APPLICABLE` (born before 2003) | `NOT_APPLICABLE` (born before 2003) | `ELIGIBLE`: youth player who met `continentalCompetition` and `domesticSeniorCompetition` |
+| Homegrown | true | false | false | false |
+
+An EU passport gives no GBE exemption: Schmid and Payero both need points.
+The counts above come from a sample read from the API. After the dev load, they
+will be re-run over the full PLAYERS table.
 
 ## Suggested pill logic
 
