@@ -142,3 +142,356 @@ Show `gbe:accuracy:level` when it is `LOW`.
 - `is_eu_citizen`, `nationality`, `second_nationality`, `third_nationality`,
   `declared_nation`;
 - `homegrown`.
+
+## Full `gbe` and `esc` structure (for a GBE tab)
+
+This comes from the 2,400 player records already read from the API. These are
+the same `RECORD` objects the dev load will store, so the structure will not
+change, but it should still be confirmed once the dev load has run.
+
+### `gbe`
+
+```
+gbe
+├── status                 EXEMPT | PASS | AUTO_PASS | PANEL
+├── exemptionReason        nationality | residency | null
+├── qualified              bool   (false only for PANEL)
+├── qualifiedOrPanel       bool
+├── accuracy
+│   ├── level              HIGH | MEDIUM | LOW
+│   └── percentage         int (0-100)
+└── detail                 (present for every player who is not exempt;
+    │                       no section blocks for exempt players)
+    ├── player             fullName, dateOfBirth, u21, u21CutOffDate,
+    │                      parentClub, currentClub, nationalTeam
+    ├── status             THE TOTAL
+    │   ├── period         e.g. "2027-Winter" (the FA's assessment window)
+    │   ├── totalPoints    int
+    │   ├── maxPoints      60
+    │   ├── outcome        "Pass" | "Auto Pass" | "Panel" | "Exempt"
+    │   ├── reason         string | null
+    │   └── pointsBreakdown   the six criterion scores, flat:
+    │         internationalAppearances, domesticMinutes, continentalMinutes,
+    │         lastClubLeaguePosition, lastClubContinentalProgression,
+    │         currentClubLeagueQuality
+    ├── internationalAppearances    SECTION, max 10
+    │   ├── pointsAwarded, maxPoints
+    │   └── values: appearances, totalCompetitiveFixtures, totalAvailableFixtures,
+    │       appearancePercentage, competitivePercentage, fifaRanking, includeFriendlies
+    ├── domesticMinutes             SECTION, max 12
+    │   ├── pointsAwarded, maxPoints
+    │   └── values: totalMinutesPlayed, totalAvailableMinutes, totalAppearances,
+    │       percentageOfAvailableMinutes, percentageRange ("40-49%"), band ("Band 2")
+    ├── continentalMinutes          SECTION, max 10 (same keys as domesticMinutes)
+    ├── lastClub                    SECTION, max 16 = the two sub-criteria below
+    │   ├── pointsAwarded, maxPoints
+    │   ├── league                  name, band
+    │   ├── leaguePosition          CRITERION, max 6: position, pointsAwarded, maxPoints
+    │   └── continentalProgression  CRITERION, max 10: competition, pointsAwarded, maxPoints
+    └── currentClub                 SECTION, max 12
+        ├── pointsAwarded, maxPoints
+        └── league                  name, band
+```
+
+**How it is named.** There are five sections:
+- `internationalAppearances`
+- `domesticMinutes`
+- `continentalMinutes`
+- `lastClub`
+- `currentClub`
+
+There are six scored criteria, keyed as in `pointsBreakdown`. Five map one-to-one
+onto a section. `lastClub` splits into two criteria: `leaguePosition` and
+`continentalProgression`. FMDB has no display labels for the sections; the
+platform supplies its own. Staff have separate objects, `headCoachStatus` and
+`assistantCoachStatus`, which are on persons, not players.
+
+**Points, value and max.** Every section and every sub-criterion has
+`pointsAwarded` and `maxPoints`, plus its raw values (minutes, percentages,
+band, position, competition).
+
+The maximums are fixed for every player in the sample:
+
+| Section | Max |
+|---|---|
+| internationalAppearances | 10 |
+| domesticMinutes | 12 |
+| continentalMinutes | 10 |
+| lastClub (leaguePosition 6 + continentalProgression 10) | 16 |
+| currentClub | 12 |
+| **Total** | **60** |
+
+**Totals and accuracy.**
+- `detail.status.totalPoints` is the total out of 60.
+- In all 409 players with points, `pointsBreakdown` adds up exactly to `totalPoints`.
+- In all 409, `lastClub.pointsAwarded` equals its two sub-criteria added together.
+- `accuracy.level` and `accuracy.percentage` sit at the top of `gbe`.
+
+**The 15-point line.** FMDB does not include the pass mark. Its `outcome` already
+reflects the FA's thresholds, so the 15-point line must be a constant on the
+platform. Check that constant against the FA's current rules.
+
+### `esc`
+
+```
+esc
+├── status            EXEMPT | ELIGIBLE | NOT_ELIGIBLE | NOT_APPLICABLE | null
+├── eligible          bool
+├── youthPlayer       bool
+├── youthCutOffDate   "2003-01-01"
+├── fifaRanking       int | null
+├── nationTop50       bool
+├── hasMatchData      bool
+├── reason            string (readable sentence)
+├── exemptionReason   nationality | null
+├── exemptNation      string | null
+└── criteria[]        always 8 entries
+    └── number (1-8), key, label (FA wording), requiredMatches, matches,
+        periodMonths (24), applies (bool), met (bool)
+```
+
+The eight criterion keys are:
+- `youthInternationalTop50`
+- `youthInternationalOutsideTop50`
+- `continentalYouthCompetition`
+- `domesticYouthCompetition`
+- `seniorInternationalTop50`
+- `seniorInternationalOutsideTop50`
+- `continentalCompetition`
+- `domesticSeniorCompetition`
+
+ESC has no points. Each criterion is pass/fail: matches played against matches
+required. For players who are not youth players, every `met` is false even when
+`matches` exceeds `requiredMatches` (see the example below). So show
+`met` only when `youthPlayer` is true.
+
+### Full real example
+
+Stephen Eustáquio: Swansea City (Championship), Canada and Portugal, so
+`isEUCitizen` is true. He passes with 33 of 60 and scores in five of the six
+criteria. This is the richest breakdown at a Championship club in the sample.
+
+```json
+{
+  "name": "Stephen Eustáquio",
+  "gbe": {
+    "status": "PASS",
+    "exemptionReason": null,
+    "qualified": true,
+    "qualifiedOrPanel": true,
+    "accuracy": {
+      "level": "HIGH",
+      "percentage": 100
+    },
+    "detail": {
+      "player": {
+        "fullName": "Stephen Antunes Eustáquio",
+        "dateOfBirth": "1996-12-21",
+        "u21": false,
+        "u21CutOffDate": null,
+        "parentClub": null,
+        "currentClub": "Swansea City",
+        "nationalTeam": "Canada"
+      },
+      "status": {
+        "period": "2027-Winter",
+        "totalPoints": 33,
+        "maxPoints": 60,
+        "outcome": "Pass",
+        "reason": null,
+        "pointsBreakdown": {
+          "internationalAppearances": 8,
+          "domesticMinutes": 5,
+          "continentalMinutes": 0,
+          "lastClubLeaguePosition": 5,
+          "lastClubContinentalProgression": 5,
+          "currentClubLeagueQuality": 10
+        }
+      },
+      "internationalAppearances": {
+        "pointsAwarded": 8,
+        "maxPoints": 10,
+        "fifaRanking": 31,
+        "competitivePercentage": 54,
+        "includeFriendlies": false,
+        "totalCompetitiveFixtures": 13,
+        "totalAvailableFixtures": 13,
+        "appearances": 7,
+        "appearancePercentage": 54
+      },
+      "domesticMinutes": {
+        "pointsAwarded": 5,
+        "maxPoints": 12,
+        "percentageOfAvailableMinutes": 47,
+        "percentageRange": "40-49%",
+        "band": "Band 2",
+        "totalAvailableMinutes": 3544,
+        "totalMinutesPlayed": 1717,
+        "totalAppearances": 28
+      },
+      "continentalMinutes": {
+        "pointsAwarded": 0,
+        "maxPoints": 10,
+        "percentageOfAvailableMinutes": 43,
+        "percentageRange": null,
+        "band": "Band 3",
+        "totalAvailableMinutes": 780,
+        "totalMinutesPlayed": 166,
+        "totalAppearances": 4
+      },
+      "lastClub": {
+        "pointsAwarded": 10,
+        "maxPoints": 16,
+        "league": {
+          "name": "Portuguese Premier League",
+          "band": "Band 2"
+        },
+        "leaguePosition": {
+          "position": 1,
+          "pointsAwarded": 5,
+          "maxPoints": 6
+        },
+        "continentalProgression": {
+          "competition": "UEFA Europa League",
+          "pointsAwarded": 5,
+          "maxPoints": 10
+        }
+      },
+      "currentClub": {
+        "pointsAwarded": 10,
+        "maxPoints": 12,
+        "league": {
+          "name": "Sky Bet Championship",
+          "band": "Band 2"
+        }
+      }
+    }
+  },
+  "esc": {
+    "status": "NOT_APPLICABLE",
+    "eligible": false,
+    "youthPlayer": false,
+    "youthCutOffDate": "2003-01-01",
+    "fifaRanking": 31,
+    "nationTop50": true,
+    "hasMatchData": true,
+    "reason": "Stephen Eustáquio is not a Youth Player: ESC only applies to players born on or after 2003-01-01",
+    "exemptionReason": null,
+    "exemptNation": null,
+    "criteria": [
+      {
+        "number": 1,
+        "key": "youthInternationalTop50",
+        "label": "Played in at least one Youth Competitive International Match for a National Association ranked in the top 50 places in the Aggregated FIFA World Rankings",
+        "requiredMatches": 1,
+        "matches": 0,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      },
+      {
+        "number": 2,
+        "key": "youthInternationalOutsideTop50",
+        "label": "Played in at least five Youth Competitive International Matches for a National Association ranked outside the top 50 places in the Aggregated FIFA World Rankings",
+        "requiredMatches": 5,
+        "matches": 0,
+        "periodMonths": 24,
+        "applies": false,
+        "met": false
+      },
+      {
+        "number": 3,
+        "key": "continentalYouthCompetition",
+        "label": "Played in at least one Continental Youth Competition Match",
+        "requiredMatches": 1,
+        "matches": 0,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      },
+      {
+        "number": 4,
+        "key": "domesticYouthCompetition",
+        "label": "Played in at least five Domestic Youth Competition Matches",
+        "requiredMatches": 5,
+        "matches": 0,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      },
+      {
+        "number": 5,
+        "key": "seniorInternationalTop50",
+        "label": "Played in at least one Senior Competitive International Match for a National Association ranked in the top 50 places in the Aggregated FIFA World Rankings",
+        "requiredMatches": 1,
+        "matches": 7,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      },
+      {
+        "number": 6,
+        "key": "seniorInternationalOutsideTop50",
+        "label": "Played in at least five Senior Competitive International Matches for a National Association ranked outside the top 50 places in the Aggregated FIFA World Rankings",
+        "requiredMatches": 5,
+        "matches": 7,
+        "periodMonths": 24,
+        "applies": false,
+        "met": false
+      },
+      {
+        "number": 7,
+        "key": "continentalCompetition",
+        "label": "Played in at least one match in a Continental Competition",
+        "requiredMatches": 1,
+        "matches": 14,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      },
+      {
+        "number": 8,
+        "key": "domesticSeniorCompetition",
+        "label": "Played in at least five Domestic Senior Competition Matches",
+        "requiredMatches": 5,
+        "matches": 53,
+        "periodMonths": 24,
+        "applies": true,
+        "met": false
+      }
+    ]
+  }
+}
+```
+
+### What staging keeps, and what a breakdown model would need
+
+`stg_fmdb__players` currently keeps:
+- `gbe_points` and `gbe_max_points`;
+- `gbe_points_breakdown`, the flat `pointsBreakdown` object with the six numbers;
+- `esc_criteria` as a raw array.
+
+It does **not** keep the per-section `detail` blocks: no per-section max, no
+minutes, percentages, bands, positions or competitions. The six numbers alone
+are enough for the stacked bar. The criterion lines need more.
+
+A breakdown model (not built yet) would be `stg_fmdb__player_gbe_criteria`:
+- **Grain:** one row per player and criterion (six rows for each non-exempt
+  player), from the latest PLAYERS version.
+- **Columns:** `fmdb_player_id`, `section` (one of the five),
+  `criterion` (the `pointsBreakdown` key), `points_awarded`, `max_points`,
+  `period`, and the criterion's values.
+  - The values can be typed columns (`minutes_played`, `minutes_available`,
+    `pct_of_available`, `pct_range`, `band`, `league_name`, `league_position`,
+    `competition`, `appearances`, `fixtures`, `fifa_ranking`).
+  - Or they can be one `detail` VARIANT for the app to read.
+- **How to build it:** six `select … union all` branches, one per criterion, each
+  pulling its own path. A FLATTEN doesn't work here, because `lastClub` nests two
+  criteria and each section has different value keys.
+- **Section totals:** a section total equals the criterion points, except
+  `lastClub`, which is its two criteria added together.
+- **Tests:** the criterion points for each player add up to
+  `gbe_points` (`totalPoints`), and each criterion's points are ≤ its max.
+- **ESC:** a matching `stg_fmdb__player_esc_criteria` would flatten
+  `esc:criteria` to one row per player and criterion (8 rows each).
+- **CAFC link:** both join to CAFC players through `int_fmdb__player_cafc`.
