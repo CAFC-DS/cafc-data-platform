@@ -28,6 +28,7 @@ from python.extract.fmdb.store import (
     _schema,
     commit_entity,
     last_watermark,
+    short_of,
 )
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ KIT_PARTS = ("shirt", "shorts", "socks")
 _WOMENS_SOURCE = {
     "exclude_womens_club_staff": ("clubs", {"gameType": "Female", "includeFields": "id"}),
     "exclude_womens_only_officials": ("clubsCompetitions", {"gameType": "Female", "includeFields": "id"}),
+    "womens_player_id_key": ("players", {"sex": "Female", "includeFields": "id"}),
 }
 
 
@@ -65,8 +67,13 @@ def _min_ratio() -> float:
 def _womens_ids(client, entity: Entity) -> set[str] | None:
     for flag, (endpoint, params) in _WOMENS_SOURCE.items():
         if getattr(entity, flag):
+            expected = client.count(endpoint, params)
             ids = {str(r["id"]) for page in client.iter_pages(endpoint, params)
                    for r in page if r.get("id") is not None}
+            # A truncated list would let women's rows into append-only raw for good.
+            if not ids or short_of(len(ids), expected):
+                raise GuardError(f"{entity.name}: fetched {len(ids)} of {expected} women's "
+                                 f"{endpoint} ids; refusing to load")
             log.info("%s: %d women's %s ids from FMDB", entity.name, len(ids), endpoint)
             return ids
     return None
@@ -87,12 +94,13 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
     started = _now()
     pulls = _pulls(entity, conn, schema, full_history, today)
     womens = _womens_ids(client, entity)
-    # Incremental pulls advance a watermark, so a pull whose continuation stops early
-    # would skip the unfetched records for good: compare with the API's own count.
-    expected = client.count(entity.endpoint, pulls[0]) if entity.mode == "incremental" else None
+    womens_players = womens if entity.womens_player_id_key else None
+    # The API's own count for the same filters: a continuation that stops early is
+    # caught in commit_entity (and an incremental watermark is not advanced past it).
+    expected = sum(client.count(entity.endpoint, p) for p in pulls)
     load_id = str(uuid.uuid4())
     landing = Landing(conn, schema, entity, load_id)
-    fetched = 0
+    fetched = dropped = 0
     max_updated = None
     for params in pulls:
         for page in client.iter_pages(entity.endpoint, params):
@@ -102,11 +110,14 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
                     u = r.get("updated")
                     if isinstance(u, (int, float)) and (max_updated is None or u > max_updated):
                         max_updated = int(u)
+            if womens_players:
+                key = entity.womens_player_id_key
+                kept = [r for r in page if str(r.get(key)) not in womens_players]
+                dropped += len(page) - len(kept)
+                page = kept
             landing.write_page(page)
-
-    if expected is not None and fetched < expected:
-        raise GuardError(f"{entity.name}: fetched {fetched} of {expected} matching records; "
-                         "not committing, watermark unchanged")
+    if dropped:
+        log.info("%s: dropped %d women's-player records before landing", entity.name, dropped)
 
     watermark = None
     if entity.mode == "incremental":
@@ -116,7 +127,7 @@ def load_entity(client, conn, schema: str, entity: Entity, run_id: int, api_vers
     res = commit_entity(conn, schema, entity, load_id, run_id=run_id, api_version=api_version,
                         rows_fetched=fetched, full=entity.mode == "full",
                         min_ratio=_min_ratio(), watermark=watermark, started_at=started,
-                        womens_ids=womens)
+                        womens_ids=None if womens_players else womens, expected=expected)
     log.info("%s: %d fetched, %d new versions", entity.name, res.rows_fetched, res.rows_new_version)
     return res
 

@@ -19,13 +19,23 @@ class FakeClient:
         self.spec = spec or {"openapi": "3.0.0", "paths": {}}
         self.calls = []
 
+    WOMEN_PLAYERS = [[{"id": 7999}]]
+
+    def _women_players(self, path, params):
+        return path == "players" and (params or {}).get("sex") == "Female" and "players" not in self.pages
+
     def iter_pages(self, path, params=None):
         self.calls.append(("iter_pages", path, dict(params or {})))
+        if self._women_players(path, params):
+            yield from self.WOMEN_PLAYERS
+            return
         key = (path, (params or {}).get("season"))
         yield from self.pages.get(key, self.pages.get(path, []))
 
     def count(self, path, params=None):
         self.calls.append(("count", path, dict(params or {})))
+        if self._women_players(path, params):
+            return 1
         return self.counts.get(path, 7)
 
     def get(self, path, params=None):
@@ -104,9 +114,11 @@ def fake_store(monkeypatch):
             return len(records)
 
     def fake_commit(conn, schema, entity, load_id, run_id, api_version, rows_fetched, full,
-                    min_ratio=0.9, watermark=None, started_at=None, womens_ids=None):
+                    min_ratio=0.9, watermark=None, started_at=None, womens_ids=None,
+                    expected=None):
         log["commits"].append(dict(entity=entity.name, load_id=load_id, rows_fetched=rows_fetched,
-                                   full=full, watermark=watermark, womens_ids=womens_ids))
+                                   full=full, watermark=watermark, womens_ids=womens_ids,
+                                   expected=expected))
         return EntityResult(entity.name, load_id, rows_fetched, rows_fetched)
 
     monkeypatch.setattr(stages, "Landing", FakeLanding)
@@ -129,7 +141,8 @@ def test_full_entity_pages_land_then_commit_once(fake_store):
 
 @pytest.mark.parametrize("name,ref", [("persons", "clubs"), ("officials", "clubsCompetitions")])
 def test_women_filtered_entities_fetch_female_ids(fake_store, name, ref):
-    client = FakeClient(pages={ref: [[{"id": 9001}, {"id": 9002}]], ENTITIES[name].endpoint: [[{"id": 1}]]})
+    client = FakeClient(pages={ref: [[{"id": 9001}, {"id": 9002}]], ENTITIES[name].endpoint: [[{"id": 1}]]},
+                        counts={ref: 2})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES[name], run_id=5, api_version="1.4")
     assert ("iter_pages", ref, {"gameType": "Female", "includeFields": "id"}) in client.calls
     assert set(fake_store["commits"][0]["womens_ids"]) == {"9001", "9002"}
@@ -141,7 +154,7 @@ def test_history_uses_stored_watermark_and_records_new_max(fake_store):
                                                      {"id": 2, "updated": 1_000_000_900_000}]]},
                         counts={"historicalValues": 2})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
-    call = next(c for c in client.calls if c[0] == "iter_pages")
+    call = next(c for c in client.calls if c[0] == "iter_pages" and c[1] == "historicalValues")
     assert call[2]["updatedMajorThan"] == str(1_000_000_000_000 - 86_400_000)
     assert call[2]["type"] == "players"
     c = fake_store["commits"][0]
@@ -161,7 +174,7 @@ def test_history_full_history_ignores_watermark(fake_store):
                         counts={"historicalValues": 1})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5,
                        api_version="1", full_history=True)
-    call = next(c for c in client.calls if c[0] == "iter_pages")
+    call = next(c for c in client.calls if c[0] == "iter_pages" and c[1] == "historicalValues")
     assert "updatedMajorThan" not in call[2]
 
 
@@ -170,7 +183,7 @@ def test_appearances_pull_each_season_once(fake_store):
     client = FakeClient(pages={"playerAppearances": [[{"id": 1}]]})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["player_appearances"], run_id=5,
                        api_version="1", today=today)
-    seasons = [c[2]["season"] for c in client.calls if c[0] == "iter_pages"]
+    seasons = [c[2]["season"] for c in client.calls if c[0] == "iter_pages" and c[1] == "playerAppearances"]
     assert seasons == ["2026/2027", "2025/2026", "2026", "2025"]
     assert len(fake_store["commits"]) == 1 and fake_store["commits"][0]["full"] is False
     assert len({l.load_id for l in fake_store["landings"]}) == 1
@@ -180,7 +193,7 @@ def test_appearances_full_history_pulls_without_season(fake_store):
     client = FakeClient(pages={"playerAppearances": [[{"id": 1}]]})
     stages.load_entity(client, Conn(), SCHEMA, ENTITIES["player_appearances"], run_id=5,
                        api_version="1", full_history=True)
-    calls = [c for c in client.calls if c[0] == "iter_pages"]
+    calls = [c for c in client.calls if c[0] == "iter_pages" and c[1] == "playerAppearances"]
     assert len(calls) == 1 and "season" not in calls[0][2]
 
 
@@ -266,17 +279,54 @@ def test_min_row_ratio_read_from_env(fake_store, monkeypatch):
     assert seen["min_ratio"] == 0.75
 
 
-def test_history_short_pull_does_not_commit_or_advance_watermark(fake_store):
+def test_history_passes_api_count_to_commit(fake_store):
     fake_store["wm"] = 5
-    # API says 3 records match, continuation stopped after 2
     client = FakeClient(pages={"historicalValues": [[{"id": 1, "updated": 900}, {"id": 2, "updated": 950}]]},
                         counts={"historicalValues": 3})
-    with pytest.raises(stages.GuardError, match="historical_values"):
-        stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
-    assert not fake_store["commits"]
-    count_call = next(c for c in client.calls if c[0] == "count")
-    pull_call = next(c for c in client.calls if c[0] == "iter_pages")
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES["historical_values"], run_id=5, api_version="1")
+    assert fake_store["commits"][0]["expected"] == 3
+    count_call = next(c for c in client.calls if c[0] == "count" and c[1] == "historicalValues")
+    pull_call = next(c for c in client.calls if c[0] == "iter_pages" and c[1] == "historicalValues")
     assert count_call[2] == pull_call[2]  # same filter, so like is compared with like
+
+
+def test_full_pull_passes_api_count_to_commit(fake_store):
+    client = FakeClient(pages={"players": [[{"id": 1}, {"id": 2}]]}, counts={"players": 2})
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES["players"], run_id=5, api_version="1")
+    assert fake_store["commits"][0]["expected"] == 2
+
+
+def test_seasonal_count_is_sum_over_seasons(fake_store):
+    client = FakeClient(pages={"playerAppearances": [[{"id": "a", "playerId": "1"}]]},
+                        counts={"playerAppearances": 1})
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES["player_appearances"], run_id=5,
+                       api_version="1", today=date(2026, 12, 17))
+    assert fake_store["commits"][0]["expected"] == 4  # 4 season forms x 1
+
+
+@pytest.mark.parametrize("name,endpoint,key", [
+    ("historical_values", "historicalValues", "typeId"),
+    ("player_appearances", "playerAppearances", "playerId"),
+])
+def test_womens_players_dropped_before_landing(fake_store, name, endpoint, key):
+    recs = [{"id": "r1", key: "100", "updated": 1}, {"id": "r2", key: "7001", "updated": 2}]
+    client = FakeClient(pages={endpoint: [recs], "players": [[{"id": 7001}]]},
+                        counts={endpoint: 2, "players": 1})
+    stages.load_entity(client, Conn(), SCHEMA, ENTITIES[name], run_id=5, api_version="1",
+                       full_history=True)
+    assert ("iter_pages", "players", {"sex": "Female", "includeFields": "id"}) in client.calls
+    landed = [r["id"] for n, page in fake_store["pages"] if n == name for r in page]
+    assert landed == ["r1"]
+    # rows_fetched / expected stay API-side counts, so they compare like with like
+    assert fake_store["commits"][0]["rows_fetched"] == 2
+
+
+def test_short_womens_id_list_refuses_to_load(fake_store):
+    client = FakeClient(pages={"clubs": [[{"id": 9001}]], "persons": [[{"id": 1}]]},
+                        counts={"clubs": 6417, "persons": 1})
+    with pytest.raises(stages.GuardError, match="women"):
+        stages.load_entity(client, Conn(), SCHEMA, ENTITIES["persons"], run_id=5, api_version="1")
+    assert not fake_store["commits"] and not fake_store["pages"]
 
 
 def test_history_full_count_commits(fake_store):

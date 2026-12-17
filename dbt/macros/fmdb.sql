@@ -22,13 +22,14 @@
     try_to_number(({{ expr }}):amountGBP::varchar, 18, 2)
 {%- endmacro %}
 
-{#- Name key comparable with python.identity.matcher.normalize_name: lower-case,
-    common accents folded, everything but a-z0-9 removed. -#}
+{#- Name key in the spirit of python.identity.matcher.normalize_name (not identical:
+    only the letters listed are folded; others such as ß or æ are dropped): lower-case,
+    common accents folded, everything but a-z0-9 removed. Use it on both sides of a join. -#}
 {% macro fmdb_name_key(expr) -%}
     regexp_replace(
         translate(lower({{ expr }}),
-                  'áàâäãåāăąçćčďéèêëēęěğíìîïīıłñńňóòôöõøōőřśšşťúùûüūůűýÿžźż',
-                  'aaaaaaaaacccdeeeeeeegiiiiiilnnnooooooooorssstuuuuuuuyyzzz'),
+                  'áàâäãåāăąçćčďéèêëēęěğíìîïīıłñńňóòôöõøōőřśšşťúùûüūůűýÿžźżđðþșțėţ',
+                  'aaaaaaaaacccdeeeeeeegiiiiiilnnnoooooooorssstuuuuuuuyyzzzddtstet'),
         '[^a-z0-9]', '')
 {%- endmacro %}
 

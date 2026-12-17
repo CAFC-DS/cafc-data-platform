@@ -3,6 +3,9 @@
 Women's competitions are excluded at the API where a filter exists
 (``sex=Male``, ``gameTypeNot=Female``). ``persons`` and ``officials`` have no
 such filter, so they are fetched unfiltered and trimmed at commit time (flags).
+``historical_values`` and ``player_appearances`` ignore every sex/gameType filter,
+so records whose player FMDB tags ``sex=Female`` are dropped before landing
+(``womens_player_id_key`` names the record field holding the player id).
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ class Entity:
     mode: Mode = "full"
     exclude_womens_club_staff: bool = False
     exclude_womens_only_officials: bool = False
+    womens_player_id_key: str | None = None
 
 
 def _e(name, endpoint, params=None, mode="full", **kw) -> Entity:
@@ -46,8 +50,10 @@ ENTITIES: dict[str, Entity] = {
         _e("clubs", "clubs", NOT_FEMALE),
         _e("persons", "persons", exclude_womens_club_staff=True),
         _e("players", "players", {"sex": "Male"}),
-        _e("historical_values", "historicalValues", {"type": "players"}, "incremental"),
-        _e("player_appearances", "playerAppearances", mode="seasonal"),
+        _e("historical_values", "historicalValues", {"type": "players"}, "incremental",
+           womens_player_id_key="typeId"),
+        _e("player_appearances", "playerAppearances", mode="seasonal",
+           womens_player_id_key="playerId"),
     )
 }
 

@@ -141,6 +141,31 @@ def test_guard_failed_load_row_insert_failure_keeps_guard_error():
                       rows_fetched=1, full=True)
 
 
+def test_guard_blocks_pull_short_of_api_count():
+    conn = guard_conn()
+    with pytest.raises(GuardError, match="of 100"):
+        commit_entity(conn, SCHEMA, HISTORY, LOAD_ID, run_id=1, api_version="1.0",
+                      rows_fetched=98, full=False, expected=100, watermark=5)
+    assert "BEGIN" not in conn.stmts
+    loads = conn.find(rf"^INSERT INTO {S}\.LOADS ")
+    assert len(loads) == 1 and "'GUARD_FAILED'" in loads[0]
+
+
+def test_guard_count_tolerance_allows_tiny_shortfall():
+    conn = guard_conn()
+    commit_entity(conn, SCHEMA, PLAYERS, LOAD_ID, run_id=1, api_version="1.0",
+                  rows_fetched=999_100, full=True, expected=1_000_000)
+    assert "COMMIT" in conn.stmts
+
+
+def test_guard_blocks_empty_seasonal_pull():
+    conn = guard_conn()
+    with pytest.raises(GuardError):
+        commit_entity(conn, SCHEMA, ENTITIES["player_appearances"], LOAD_ID, run_id=1,
+                      api_version="1.0", rows_fetched=0, full=False)
+    assert "BEGIN" not in conn.stmts
+
+
 # --- commit -----------------------------------------------------------------------
 
 def test_commit_inserts_only_changed_versions_in_one_transaction(tmp_path):

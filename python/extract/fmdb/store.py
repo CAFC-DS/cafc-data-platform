@@ -283,12 +283,28 @@ def _needs_womens_ids(entity: Entity) -> bool:
     return entity.exclude_womens_club_staff or entity.exclude_womens_only_officials
 
 
+def count_tolerance() -> float:
+    """Share of the API's own count a pull may fall short by (records deleted mid-pull)."""
+    return float(os.environ.get("FMDB_COUNT_TOLERANCE") or 0.001)
+
+
+def short_of(fetched: int, expected: int | None) -> bool:
+    return expected is not None and fetched < expected - int(expected * count_tolerance())
+
+
 def _guard(conn, schema: str, entity: Entity, rows_fetched: int, min_ratio: float,
-           full: bool, womens_ids) -> None:
+           full: bool, womens_ids, expected: int | None = None) -> None:
     if _needs_womens_ids(entity) and not womens_ids:
         raise GuardError(
             f"{entity.name}: no women's ids supplied; refusing to commit unfiltered rows"
         )
+    if short_of(rows_fetched, expected):
+        raise GuardError(
+            f"{entity.name}: fetched {rows_fetched} of {expected} records the API counts; "
+            "continuation ended early, refusing to commit"
+        )
+    if entity.mode == "seasonal" and rows_fetched == 0:
+        raise GuardError(f"{entity.name}: every season returned 0 rows; refusing to commit")
     if not full:
         return
     if rows_fetched == 0:
@@ -305,12 +321,14 @@ def commit_entity(conn, schema: str, entity: Entity, load_id: str, run_id: int,
                   api_version: str, rows_fetched: int, full: bool,
                   min_ratio: float = 0.9, watermark: int | None = None,
                   started_at: datetime | None = None,
-                  womens_ids: Iterable[str] | None = None) -> EntityResult:
+                  womens_ids: Iterable[str] | None = None,
+                  expected: int | None = None) -> EntityResult:
     """Guard, then commit this pull's landing in one transaction.
 
     Guards (before BEGIN): an entity with a women filter needs a non-empty
     womens_ids (the ids FMDB tags gameType=Female); for full pulls, 0 rows or
-    fewer than min_ratio x the last successful pull.
+    fewer than min_ratio x the last successful pull; any pull fewer than expected (the
+    API's own count for the same filters) less FMDB_COUNT_TOLERANCE; a seasonal pull of 0.
 
     rows_fetched is the API row count (before the women filters), so consecutive
     pulls are compared like with like. started_at (naive UTC) defaults to now.
@@ -329,7 +347,7 @@ def commit_entity(conn, schema: str, entity: Entity, load_id: str, run_id: int,
         params["womens_ids"] = json.dumps(womens)
 
     try:
-        _guard(conn, schema, entity, rows_fetched, min_ratio, full, womens)
+        _guard(conn, schema, entity, rows_fetched, min_ratio, full, womens, expected)
     except GuardError:
         # Autocommit, outside any transaction. Landing is left: its LOAD_ID is dead.
         try:
