@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from python.extract.reep.release import FileRef, Release
+from python.extract.reep import store as reep_store
 from python.extract.reep.store import (
     CommitResult,
     GuardError,
@@ -20,6 +21,39 @@ RELEASE = Release(
     manifest_sha256="abc",
     files={"bridges.csv.gz": FileRef("bridges.csv.gz", "k", "s", 1)},
 )
+
+
+@pytest.fixture(autouse=True)
+def headers_ok(request, monkeypatch):
+    """Most tests pass placeholder paths; give them the expected CSV header."""
+    if "real_headers" in request.keywords:
+        return
+    by_file = {s.file: [c.lower() for c in s.columns] for s in reep_store.SPECS}
+    monkeypatch.setattr(reep_store, "read_header", lambda path: by_file.get(Path(path).name, []))
+
+
+def _csv_gz(path, header):
+    import gzip
+    with gzip.open(path, "wt") as fh:
+        fh.write(header + "\nr1,x,y,z,player\n")
+    return path
+
+
+@pytest.mark.real_headers
+def test_reordered_csv_columns_refuse_to_land(tmp_path):
+    f = _csv_gz(tmp_path / "bridges.csv.gz", "reep_id,namespace,provider,external_id,entity_type")
+    conn = Conn()
+    with pytest.raises(reep_store.HeaderError, match="bridges.csv.gz"):
+        archive_and_land(conn, RELEASE, {"bridges.csv.gz": f}, LOAD_ID)
+    assert not conn.find(r"^PUT ") and not conn.find(r"^COPY")
+
+
+@pytest.mark.real_headers
+def test_matching_csv_header_lands(tmp_path):
+    f = _csv_gz(tmp_path / "bridges.csv.gz", "reep_id,provider,namespace,external_id,entity_type")
+    conn = Conn()
+    archive_and_land(conn, RELEASE, {"bridges.csv.gz": f}, LOAD_ID)
+    assert conn.find(r"^PUT ") and conn.find(r"^COPY INTO")
 
 
 class Conn:

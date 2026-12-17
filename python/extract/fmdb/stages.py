@@ -35,6 +35,9 @@ log = logging.getLogger(__name__)
 
 BRIDGE = "INT_FMDB__CLUB_SQUAD_BRIDGE"
 KIT_PARTS = ("shirt", "shorts", "socks")
+# The connector turns executemany into one multi-row INSERT with the SVG text inline;
+# kits are 0.5-4 KB, so 3,000 in one statement would be ~10 MB of SQL.
+KIT_INSERT_MAX_BYTES = 500_000
 
 # Women's-id source per filter flag: (endpoint, params)
 _WOMENS_SOURCE = {
@@ -199,6 +202,19 @@ def _fetch_all(conn, sql: str) -> list:
         cur.close()
 
 
+def _byte_batches(rows: list[tuple], max_bytes: int):
+    batch, size = [], 0
+    for r in rows:
+        n = sum(len(str(v).encode()) for v in r if v is not None)
+        if batch and size + n > max_bytes:
+            yield batch
+            batch, size = [], 0
+        batch.append(r)
+        size += n
+    if batch:
+        yield batch
+
+
 def load_kits(client, conn, schema: str, run_id: int, max_per_run: int = 3000,
               dry_run: bool = False) -> int:
     s = _schema(schema)
@@ -220,15 +236,19 @@ def load_kits(client, conn, schema: str, run_id: int, max_per_run: int = 3000,
             log.warning("kits: %s failed: %s", key, type(e).__name__)
             continue
         out.append((key, part, owner_type, owner_id, svg, load_id))
+    if rows and not out:
+        # Some kits 404 ("No shirt svg available"); all of them failing is a real fault.
+        raise RuntimeError(f"kits: all {len(rows)} fetches failed")
     if not out:
         return 0
     _execute(conn, "BEGIN")
     try:
         cur = conn.cursor()
         try:
-            cur.executemany(
-                f"INSERT INTO {s}.KITS (KIT_KEY, PART, OWNER_TYPE, OWNER_FMDB_ID, SVG, LOAD_ID) "
-                "VALUES (%s, %s, %s, %s, %s, %s)", out)
+            for batch in _byte_batches(out, KIT_INSERT_MAX_BYTES):
+                cur.executemany(
+                    f"INSERT INTO {s}.KITS (KIT_KEY, PART, OWNER_TYPE, OWNER_FMDB_ID, SVG, LOAD_ID) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)", batch)
         finally:
             cur.close()
         _execute(conn, "COMMIT")

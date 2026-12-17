@@ -5,6 +5,7 @@ _LANDING_* tables are ever deleted from. The connection is autocommit: PUT,
 COPY and the guard's reads run before BEGIN, then one explicit
 BEGIN ... COMMIT writes the whole release.
 """
+import gzip
 import logging
 import re
 from dataclasses import dataclass
@@ -116,10 +117,32 @@ def _fetch_one(conn, sql: str):
 
 # --- archive + land ------------------------------------------------------------
 
+class HeaderError(Exception):
+    """A release CSV's columns differ from what the loader maps by position."""
+
+
+def read_header(path) -> list[str]:
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        line = fh.readline()
+    return [c.strip().strip('"').lower() for c in line.rstrip("\r\n").split(",")]
+
+
+def _check_headers(paths: dict[str, Path]) -> None:
+    # COPY maps $1..$n by position: a reordered or added column would shift values
+    # into append-only raw, so refuse before anything is PUT.
+    for spec in SPECS:
+        if spec.file not in paths:
+            continue
+        want = [c.lower() for c in spec.columns]
+        got = read_header(paths[spec.file])
+        if got != want:
+            raise HeaderError(f"{spec.file}: header {got} != expected {want}; not loading")
+
 def archive_and_land(conn, release: Release, paths: dict[str, Path], load_id: str) -> None:
     """PUT every downloaded file to the stage, then COPY the CSVs into landing."""
     _check_load_id(load_id)
     _check_stamp(release.stamp)
+    _check_headers(paths)
     stage_dir = f"{STAGE}/{release.stamp}/"
     for name, path in paths.items():
         _execute(conn, f"PUT {_lit('file://' + str(path))} {stage_dir} AUTO_COMPRESS=FALSE OVERWRITE=TRUE")

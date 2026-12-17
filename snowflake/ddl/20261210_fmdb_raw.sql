@@ -5,7 +5,7 @@
 --
 --  Append-only: versioned entity tables only ever gain rows (a row is added when
 --  (FMDB_ID, RECORD_HASH) differs from that id's latest row). SEEN is append-only;
---  only LOADS rows are updated, only _LANDING rows are deleted. Every record is
+--  LOADS is insert-only too; only _LANDING rows are deleted. Every record is
 --  stored verbatim in RECORD (VARIANT); dbt types it.
 --
 --  Dev rehearsal: the loader reads FMDB_RAW_SCHEMA (default FMDB_RAW). To

@@ -31,7 +31,7 @@
 - A record whose only change is `age`, `yearsLeft` or a currency conversion → same hash, no new version. Test in Task 2.
 - FMDB returns HTTP 200 with an empty `data` list mid-pull, or the continuation ends early → guard fails, nothing committed, previous data intact. Tests in Tasks 3 and 4.
 - The key leaking via an exception message (e.g. a `requests` error that includes headers or URL) → redacted. Test in Task 1.
-- A player with a Wyscout id that maps to two CAFC players, or where Wyscout and Reep disagree → no link, candidate rows queued. Test in Task 6.
+- A player with a Wyscout id that maps to two CAFC players, → no link, candidate rows queued. Where Wyscout and Reep disagree, Wyscout wins and the Reep candidate is queued (spec §5). Test in Task 6.
 - A run killed after landing but before commit → the next run's landing for a new `LOAD_ID` ignores the old rows and versioned tables have no partial data. Test in Task 4.
 
 ---
@@ -253,7 +253,7 @@
 - [ ] **Step 2: Rehearse** with `FMDB_RAW_SCHEMA=FMDB_RAW_DEV_HUMARJI` (source `python/extract/impect/.env` in the main checkout, absolute key path; `FMDB_API_KEY` from `~/Desktop/data_scoring/.env`): `python -m python.extract.fmdb.railway_sync --stages reference,clubs,kits,persons,players --full`. Record per entity: rows, run time, peak memory, compressed table size (`TABLE_STORAGE_METRICS`).
 - [ ] **Step 3: Re-run `--stages players`** a few days later. Record `ROWS_NEW_VERSION`. If it is above ~20% of rows, diff a sample of changed records, extend `VOLATILE_KEYS` (Task 2 test first), and repeat.
 - [ ] **Step 4: Linker dry run** — `python -m python.identity.fmdb_linker` against the rehearsal schema. Expected roughly 66k WYSCOUT, 15k REEP (if Reep loaded), 9k NAME_DOB, under 100 AMBIGUOUS.
-- [ ] **Step 5: dbt build in dev** — `dbt build --select tag:fmdb` with `DBT_DEV_SCHEMA=DEV_HUMARJI`, sources pointed at the rehearsal schema → tests pass. Put the measured numbers in the runbook. Commit.
+- [ ] **Step 5: dbt build in dev** — `dbt build --target dev --select tag:fmdb --vars '{fmdb_enabled: true}'` with `DBT_DEV_SCHEMA=DEV_HUMARJI` and `FMDB_RAW_SCHEMA` = the rehearsal schema (without the vars the models are disabled and nothing is tested). Never through the sync's dbt stage, which is `--target prod`. Load stages are driven directly (`load_entity`, a fixed run id, no `CORE.INGESTION_RUNS` rows); Reep, photos and identity apply are not rehearsed → tests pass. Put the measured numbers in the runbook. Commit.
 
 ### Task 12: Production rollout (gated)
 

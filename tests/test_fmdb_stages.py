@@ -246,6 +246,26 @@ def test_kits_skip_known_keys_and_respect_cap():
     assert len(conn.params[conn.stmts.index(ins[0])]) == 3
 
 
+def test_kits_inserts_chunked_by_bytes(monkeypatch):
+    monkeypatch.setattr(stages, "KIT_INSERT_MAX_BYTES", 2500)
+    conn = Conn(one={r"INFORMATION_SCHEMA\.TABLES": (1,)}, many={r"^SELECT .*KIT_KEY": _kit_rows(5)})
+    client = FakeClient(texts={f"https://api.fmdb.pro/api/kit/k{i}.svg": "x" * 1000 for i in range(5)})
+    assert stages.load_kits(client, conn, SCHEMA, run_id=5) == 5
+    ins = [i for i, s in enumerate(conn.stmts) if s.startswith("INSERT INTO CAFC_DB.FMDB_RAW.KITS ")]
+    assert [len(conn.params[i]) for i in ins] == [2, 2, 1]
+    # still one transaction
+    assert conn.stmts.count("BEGIN") == 1 and conn.stmts.count("COMMIT") == 1
+    assert conn.stmts.index("BEGIN") < ins[0] and ins[-1] < conn.stmts.index("COMMIT")
+
+
+def test_kits_every_fetch_failing_is_an_error():
+    conn = Conn(one={r"INFORMATION_SCHEMA\.TABLES": (1,)}, many={r"^SELECT .*KIT_KEY": _kit_rows(3)})
+    client = FakeClient()
+    client.get_text = lambda url: (_ for _ in ()).throw(RuntimeError("404"))
+    with pytest.raises(RuntimeError, match="kits: all 3"):
+        stages.load_kits(client, conn, SCHEMA, run_id=5)
+
+
 def test_kits_skipped_without_bridge(caplog):
     conn = Conn(one={r"INFORMATION_SCHEMA\.TABLES": (0,)}, many={r"^SELECT .*KIT_KEY": _kit_rows(2)})
     client = FakeClient()
