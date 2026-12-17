@@ -130,13 +130,11 @@ So a pill can show which criteria a player meets and how far short they are.
 
 Show `gbe:accuracy:level` when it is `LOW`.
 
-**What staging exposes today.** `stg_fmdb__players` has these columns:
-`gbe_status`, `gbe_exemption_reason`, `gbe_qualified` and `esc_status`.
-
-**Missing from staging.** These still need to be added to `stg_fmdb__players`
-for the pills:
-- `gbe:detail:status:totalPoints` and `maxPoints`;
-- `gbe:accuracy:level`;
-- `isEUCitizen`;
-- `esc:eligible`;
-- `esc:criteria`.
+**What staging exposes.** `stg_fmdb__players` has these columns:
+- `gbe_status`, `gbe_exemption_reason`, `gbe_qualified`, `gbe_accuracy_level`;
+- `gbe_points`, `gbe_max_points`, `gbe_points_breakdown`;
+- `club_competition_gbe_band`;
+- `esc_status`, `esc_eligible`, `esc_youth_player`, `esc_reason`, `esc_criteria`;
+- `is_eu_citizen`, `nationality`, `second_nationality`, `third_nationality`,
+  `declared_nation`;
+- `homegrown`.
