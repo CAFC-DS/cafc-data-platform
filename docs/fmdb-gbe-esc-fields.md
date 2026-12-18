@@ -8,8 +8,45 @@ internal use only.
   tiers (Premier League to League Two).
 - Competitions: all 3,058 men's club competitions.
 
-The dev rehearsal load will repeat these counts over the full table. The field paths
-are the same in `FMDB_RAW.PLAYERS.RECORD` as in the API.
+The field paths are the same in `FMDB_RAW.PLAYERS.RECORD` as in the API. The
+section below repeats the counts over the full table from the dev rehearsal load.
+
+## Full-table counts (dev rehearsal load, 2026-12-18)
+
+Source: `CAFC_DB.FMDB_RAW_DEV_HUMARJI.PLAYERS`, latest version of each of the 453,618
+men's players (women's players are excluded at load). The "England 1–4" column is
+the same group as the sample: players at English clubs in tiers 1–4, 4,737 players
+(tier 1: 1,837, tier 2: 1,097, tier 3: 1,142, tier 4: 661). These counts include
+every registered player at those clubs, not just 600 per tier.
+
+| Field | All men's players | England 1–4 |
+|---|---|---|
+| `gbe:status` | `FAIL` 399,321 · `EXEMPT` 43,138 · `PANEL` 5,937 · `PASS` 4,718 · `AUTO_PASS` 504 | `EXEMPT` 4,188 · `PASS` 340 · `PANEL` 131 · `AUTO_PASS` 78 |
+| `gbe:qualified` | true 48,360 · false 405,258 (false = `FAIL` or `PANEL`) | — |
+| `gbe:exemptionReason` | `nationality` 42,250 · `residency` 888 · null 410,480 | `nationality` 4,049 · `residency` 139 · null 549 |
+| `gbe:accuracy:level` | `LOW` 396,593 · `HIGH` 56,137 · `MEDIUM` 888 | `HIGH` 4,439 · `MEDIUM` 139 · `LOW` 159 |
+| `esc:status` | `NOT_APPLICABLE` 232,891 · `NOT_ELIGIBLE` 153,628 · `EXEMPT` 42,095 · `ELIGIBLE` 19,462 · null 5,542 | `EXEMPT` 4,043 · `NOT_APPLICABLE` 402 · `ELIGIBLE` 246 · `NOT_ELIGIBLE` 28 · null 18 |
+| `isEUCitizen` | true 203,176 · false 250,442 | — |
+| Second / third nationality | 62,958 / 4,678 | 1,783 / 373 |
+
+What the full table confirms or adds:
+- **`FAIL` exists.** It never appeared in the England sample, but it is the
+  commonest status worldwide. The pill logic needs a "GBE fail" state.
+- **Points cover every non-exempt player.** `totalPoints` is present for all
+  410,480 non-exempt players (period `2027-Winter`). In every one of them, and in
+  the 549 in England 1–4, `pointsBreakdown` adds up to `totalPoints`.
+- **Section maximums are fixed** across all 410,480: internationalAppearances 10,
+  domesticMinutes 12, continentalMinutes 10, lastClub 16, currentClub 12, total 60.
+- **`esc:criteria` always has 8 entries** (448,076 players); it is absent only where
+  `esc:status` is null (5,542).
+- **`accuracy:level` LOW goes with `FAIL`.** 390,275 of the 399,321 `FAIL`s are
+  `LOW` (9,046 `HIGH`). `LOW` is also common on `PANEL` (4,138 of 5,937) and `PASS`
+  (2,164 of 4,718). `MEDIUM` appears only on the 888 residency exemptions. Treat a
+  `LOW` result as FMDB's estimate rather than a firm verdict.
+- **GBE bands** are unchanged: 5 / 4 / 5 / 14 / 11 / 3,019 competitions in bands 1–6.
+- In SQL, test these fields with a cast (`RECORD:secondCountry:id::varchar is not
+  null`). A bare `RECORD:secondCountry is not null` is true for every row, because
+  a JSON null is not an SQL NULL.
 
 ## GBE (Governing Body Endorsement), `RECORD:gbe`
 
@@ -118,8 +155,8 @@ So a pill can show which criteria a player meets and how far short they are.
 | Homegrown | true | false | false | false |
 
 An EU passport gives no GBE exemption: Schmid and Payero both need points.
-The counts above come from a sample read from the API. After the dev load, they
-will be re-run over the full PLAYERS table.
+The counts in the sections above come from the API sample; the full-table counts
+are in "Full-table counts" near the top.
 
 ## Suggested pill logic
 
@@ -128,6 +165,7 @@ will be re-run over the full PLAYERS table.
 | `gbe:status` = `EXEMPT` | "GBE exempt" (reason from `exemptionReason`) |
 | `gbe:status` = `AUTO_PASS` or `PASS` | "GBE pass", with `totalPoints` / `maxPoints` |
 | `gbe:status` = `PANEL` | "GBE panel" |
+| `gbe:status` = `FAIL` | "GBE fail", with `totalPoints` / `maxPoints` (soften when `accuracy:level` is `LOW`) |
 | `esc:status` = `ELIGIBLE` | "ESC eligible" |
 | `esc:status` = `NOT_ELIGIBLE` | "ESC not eligible" (only applies to youth players) |
 | `esc:status` = `EXEMPT` or `NOT_APPLICABLE` | No ESC pill |

@@ -159,4 +159,69 @@ updated by the job. Player merges stay manual (`python/identity/merge.py`).
 
 ## Measured numbers
 
-Filled in after the dev rehearsal: rows, run time, memory and table size per entity.
+From the dev rehearsal: a first full load into `CAFC_DB.FMDB_RAW_DEV_HUMARJI`,
+2026-12-17 and 2026-12-18, run from a laptop, warehouse `DEVELOPMENT_WH`. Memory was
+not measured. Table size is Snowflake's compressed bytes.
+
+| Entity | Fetched | Stored (new versions) | Run time | Table size |
+|---|---|---|---|---|
+| continents / regions / countries | 7 / 28 / 230 | same | 8–10 s each | < 0.1 MB |
+| nations | 460 | 460 | 16 s | 1.0 MB |
+| club_competitions | 3,058 | 3,058 | 55 s | 7.5 MB |
+| nation_competitions | 130 | 130 | 7 s | < 0.1 MB |
+| nation_player_appearances | 230 | 230 | 9 s | 0.2 MB |
+| coverage | 230 | 230 | 9 s | 0.1 MB |
+| officials | 6,961 | 6,784 | 24 s | 1.1 MB |
+| stadiums | 51,510 | 51,510 | 72 s | 4.6 MB |
+| formations | 72 | 72 | 7 s | < 0.1 MB |
+| clubs | 70,058 | 70,058 | 5.6 min | 48.6 MB |
+| persons | 134,231 | 130,061 | 27 min | 111.3 MB |
+| players | 453,618 | 453,618 | 2 h 10 min | 673.4 MB |
+| historical_values (full) | 490,970 | 453,559 | 9.3 min | 133.4 MB |
+| player_appearances (full) | 1,153,117 | 1,056,970 | 22 min | 287.7 MB |
+| kits (one run, cap 3,000) | 3,000 | 2,888 | 44 min | — |
+
+The first full load takes about 3 h 40 min of API time, plus kits. `SEEN` reached
+716,476 rows (45.7 MB).
+
+**Women's records dropped before landing:**
+- officials: 177;
+- persons: 4,170;
+- historical_values: 37,411;
+- player_appearances: 94,363.
+
+`players` asks the API for men only, so it drops nothing. The 37,411 dropped history
+records match the 37,411 women's players in the API.
+
+**Kits.** 112 of 3,000 returned no SVG (FMDB's "No shirt svg available") and were
+skipped. At about 0.9 s a kit, the 3,000 cap takes about 45 minutes, so allow for it
+in the service's run time.
+
+**dbt.** `dbt build --target dev --select tag:fmdb --vars '{fmdb_enabled: true}'`:
+23 views and 44 tests, all passed, in 63 s.
+
+**Identity linker, dry run** (FMDB dev data against production `CORE`, nothing
+written):
+
+| Outcome | Players |
+|---|---|
+| Wyscout id | 66,388 |
+| Name + date of birth | 23,674 |
+| Reep | 0 (no Reep release in production yet, so the route was skipped) |
+| Ambiguous (queued) | 139 |
+| Unmatched | 363,417 |
+
+- The 90,062 links point at 90,062 different CAFC players: 66% of the 136,127 in
+  `CORE.PLAYERS`.
+- A spot check of 12 name + date-of-birth links and 5 Wyscout links found all 17
+  correct.
+- Ambiguous breakdown:
+  - 90 are several FMDB players resolving to one CAFC player;
+  - 27 are a Wyscout id held by several CAFC players;
+  - 22 are a name + date of birth matching several CAFC players.
+- The first apply is far over the 2,000 new-link guard, so it needs `--force`, as
+  planned.
+
+**Left over.** An interrupted players pull left 44,555 rows (250.6 MB) in `_LANDING`
+under a dead `LOAD_ID`. Reads ignore them; the sweep for them is still deferred.
+
