@@ -54,7 +54,7 @@ from python.identity import mint as mint_mod
 
 log = logging.getLogger("cafc.identity.matcher")
 
-Outcome = Literal["OVERRIDE", "LINK_EXISTING", "MINT_NEW", "AMBIGUOUS"]
+Outcome = Literal["OVERRIDE", "LINK_EXISTING", "MINT_NEW", "AMBIGUOUS", "HELD"]
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +177,30 @@ def fetch_new_external_players(
     ]
 
 
+def fetch_holds(cur, source_system: str) -> set[str]:
+    """
+    Source player ids a person has put on hold in CORE.PLAYER_IDENTITY_HOLDS
+    (STATUS HELD or IGNORED): the matcher neither links nor mints them until the hold is
+    resolved. Used for placeholder names and possible duplicates awaiting review.
+
+    Returns an empty set if the table doesn't exist yet
+    (snowflake/ddl/20261218_player_identity_holds.sql), so runs keep working.
+    """
+    try:
+        cur.execute(
+            """
+            SELECT SOURCE_PLAYER_ID
+            FROM CAFC_DB.CORE.PLAYER_IDENTITY_HOLDS
+            WHERE SOURCE_SYSTEM = %(src)s AND STATUS IN ('HELD', 'IGNORED')
+            """,
+            {"src": source_system},
+        )
+        return {str(row[0]) for row in cur.fetchall()}
+    except Exception as e:  # noqa: BLE001
+        log.warning("PLAYER_IDENTITY_HOLDS not readable (%s) — no holds applied.", type(e).__name__)
+        return set()
+
+
 def fetch_overrides(cur, source_system: str) -> dict[str, int]:
     """
     Map source_player_id → cafc_player_id from CORE.PLAYER_IDENTITY_OVERRIDES.
@@ -242,6 +266,7 @@ def classify_one(
     ext: NewExternalPlayer,
     overrides: dict[str, int],
     lookup: dict[tuple[str, Optional[date]], list[int]],
+    holds: frozenset[str] | set[str] = frozenset(),
 ) -> MatchDecision:
     # 1. Override always wins.
     override_target = overrides.get(ext.source_player_id)
@@ -253,7 +278,15 @@ def classify_one(
             reason=f"PLAYER_IDENTITY_OVERRIDES row routes {ext.source_player_id} → {override_target}",
         )
 
-    # 2. Name+DOB lookup against CORE.PLAYERS.
+    # 2. A held player is left alone until a person resolves the hold.
+    if ext.source_player_id in holds:
+        return MatchDecision(
+            external=ext,
+            outcome="HELD",
+            reason="on hold in PLAYER_IDENTITY_HOLDS (awaiting review)",
+        )
+
+    # 3. Name+DOB lookup against CORE.PLAYERS.
     key = (normalize_name(ext.source_name), ext.source_birth_date)
     matches = lookup.get(key, [])
 
@@ -283,8 +316,9 @@ def classify_all(
     externals: Iterable[NewExternalPlayer],
     overrides: dict[str, int],
     lookup: dict[tuple[str, Optional[date]], list[int]],
+    holds: frozenset[str] | set[str] = frozenset(),
 ) -> list[MatchDecision]:
-    return [classify_one(e, overrides, lookup) for e in externals]
+    return [classify_one(e, overrides, lookup, holds) for e in externals]
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +340,7 @@ def apply_decisions(cur, decisions: list[MatchDecision], run_id: int) -> dict[st
     Does NOT call commit() — the caller drives the transaction so that upstream
     extractor writes and matcher writes commit together.
     """
-    counts = {"OVERRIDE": 0, "LINK_EXISTING": 0, "MINT_NEW": 0, "AMBIGUOUS": 0}
+    counts = {"OVERRIDE": 0, "LINK_EXISTING": 0, "MINT_NEW": 0, "AMBIGUOUS": 0, "HELD": 0}
     links: list[MatchDecision] = []
     mints: list[MatchDecision] = []
     ambiguous: list[MatchDecision] = []
@@ -408,7 +442,10 @@ def run(
 
             lookup = build_lookup_index(existing)
 
-            decisions = classify_all(externals, overrides, lookup)
+            holds = fetch_holds(cur, source_system)
+            log.info("  %d players on hold.", len(holds))
+
+            decisions = classify_all(externals, overrides, lookup, holds)
             counts = _summarize(decisions)
 
             if dry_run:
@@ -454,7 +491,7 @@ def run(
 
 
 def _summarize(decisions: list[MatchDecision]) -> dict[str, int]:
-    out = {"OVERRIDE": 0, "LINK_EXISTING": 0, "MINT_NEW": 0, "AMBIGUOUS": 0}
+    out = {"OVERRIDE": 0, "LINK_EXISTING": 0, "MINT_NEW": 0, "AMBIGUOUS": 0, "HELD": 0}
     for d in decisions:
         out[d.outcome] += 1
     return out
