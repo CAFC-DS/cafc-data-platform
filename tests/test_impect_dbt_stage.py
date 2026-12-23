@@ -86,3 +86,15 @@ def test_models_skipped_by_a_failing_test_are_not_ok(tmp_path, monkeypatch):
                             {"unique_id": "test.x.downstream", "status": "skipped"}], returncode=1)
     res = dbt.run_dbt(dbt.MAIN_SELECT, tmp_path, tmp_path)
     assert not res.ok and res.models_skipped == 1 and res.test_failures == 1
+
+
+def test_summary_names_failed_tests_and_skipped_models(tmp_path, monkeypatch):
+    _fake_run(monkeypatch, [{"unique_id": "test.x.no_orphan_kpis", "status": "fail"},
+                            {"unique_id": "test.x.core_player_fixture_participation_valid", "status": "error"},
+                            {"unique_id": "model.x.core_player_fixture_kpis", "status": "skipped"},
+                            {"unique_id": "test.x.downstream", "status": "skipped"}], returncode=1)
+    result = dbt.run_dbt(dbt.MAIN_SELECT, tmp_path, tmp_path)
+    assert result.failed_tests == ("core_player_fixture_participation_valid", "no_orphan_kpis")
+    assert result.skipped_models == ("core_player_fixture_kpis",)
+    assert result.summary() == ("failed tests: core_player_fixture_participation_valid, no_orphan_kpis\n"
+                                "skipped models: core_player_fixture_kpis")

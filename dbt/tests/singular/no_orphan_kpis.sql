@@ -30,6 +30,20 @@ linked as (
     select source_player_id
     from {{ ref('core_player_id_resolutions') }}
     where source_system = 'IMPECT'
+),
+
+-- the matcher reads IMPECT_RAW.PLAYERS; a player IMPECT has KPIs for but no
+-- player record can't be linked yet, and no_impect_player_record lists them
+known as (
+    select distinct id::varchar as source_player_id
+    from {{ source('impect', 'PLAYERS') }}
+),
+
+-- players on the identity hold queue (HELD or IGNORED) stay unlinked on purpose
+held as (
+    select source_player_id::varchar as source_player_id
+    from {{ source('core', 'PLAYER_IDENTITY_HOLDS') }}
+    where source_system = 'IMPECT'
 )
 
 select
@@ -38,4 +52,7 @@ select
     'has KPI rows but no CAFC_PLAYER_ID linked through PLAYER_IDENTITIES or PLAYER_IDENTITY_OVERRIDES' as issue
 from kpi_players kp
 left join linked l using (source_player_id)
+join known using (source_player_id)
+left join held h using (source_player_id)
 where l.source_player_id is null
+  and h.source_player_id is null
