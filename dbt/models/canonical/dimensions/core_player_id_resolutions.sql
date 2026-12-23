@@ -84,3 +84,16 @@ select
     end as resolution_source
 from merged
 where coalesce(overridden_cafc_player_id, linked_cafc_player_id) is not null
+  -- Source players marked IGNORED (provider placeholders such as IMPECT
+  -- Trialist/Dummy records) resolve to nobody, even if an older identity row
+  -- still links them. An override still wins.
+  and (
+      overridden_cafc_player_id is not null
+      or not exists (
+          select 1
+          from {{ source('core', 'PLAYER_IDENTITY_HOLDS') }} h
+          where h.source_system    = merged.source_system
+            and h.source_player_id = merged.source_player_id
+            and h.status           = 'IGNORED'
+      )
+  )
