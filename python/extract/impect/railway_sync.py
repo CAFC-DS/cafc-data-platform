@@ -197,8 +197,10 @@ def _dbt(ctx: _BaseContext, select: str) -> tuple[str, str]:
         dbt_stage.write_profiles(Path(profiles_dir) / "profiles.yml", os.environ)
         result = dbt_stage.run_dbt(select, project, Path(profiles_dir))
     print(result.log_tail, flush=True)
+    if result.summary():
+        print(f"[dbt] {result.summary()}", flush=True)
     notes = (f"model_errors={result.model_errors} models_skipped={result.models_skipped} "
-             f"test_failures={result.test_failures}\n{result.log_tail[-3800:]}")
+             f"test_failures={result.test_failures}\n{result.summary()}\n{result.log_tail[-3000:]}")
     return ("SUCCESS" if result.ok else "FAILED"), notes
 
 

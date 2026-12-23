@@ -30,6 +30,17 @@ class DbtResult:
     test_failures: int
     log_tail: str
     models_skipped: int = 0
+    failed_tests: tuple[str, ...] = ()
+    skipped_models: tuple[str, ...] = ()
+
+    def summary(self) -> str:
+        """The failing tests and skipped models by name: the log tail often cuts them off."""
+        lines = []
+        if self.failed_tests:
+            lines.append("failed tests: " + ", ".join(self.failed_tests))
+        if self.skipped_models:
+            lines.append("skipped models: " + ", ".join(self.skipped_models))
+        return "\n".join(lines)
 
 
 def write_profiles(path: Path, env: Mapping[str, str]) -> None:
@@ -70,11 +81,15 @@ def run_dbt(select: str, project_dir: Path, profiles_dir: Path) -> DbtResult:
     results = json.loads(results_file.read_text()).get("results", [])
     model_errors = sum(1 for r in results
                        if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "error")
-    test_failures = sum(1 for r in results
-                        if str(r.get("unique_id", "")).startswith("test.") and r.get("status") in ("fail", "error"))
+    name = lambda r: str(r.get("unique_id", "")).split(".")[-1]
+    failed_tests = tuple(sorted(name(r) for r in results
+                                if str(r.get("unique_id", "")).startswith("test.") and r.get("status") in ("fail", "error")))
+    test_failures = len(failed_tests)
     # Under dbt build a failing error-severity test skips everything downstream of it,
     # so a skipped model means CORE didn't refresh: that fails the stage too.
-    models_skipped = sum(1 for r in results
-                         if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "skipped")
+    skipped_models = tuple(sorted(name(r) for r in results
+                                  if not str(r.get("unique_id", "")).startswith("test.") and r.get("status") == "skipped"))
+    models_skipped = len(skipped_models)
     return DbtResult(ok=model_errors == 0 and models_skipped == 0, model_errors=model_errors,
-                     test_failures=test_failures, log_tail=tail, models_skipped=models_skipped)
+                     test_failures=test_failures, log_tail=tail, models_skipped=models_skipped,
+                     failed_tests=failed_tests, skipped_models=skipped_models)
