@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 import unicodedata
 from collections import defaultdict
@@ -109,6 +110,21 @@ def normalize_name(name: Optional[str]) -> str:
     nfd = unicodedata.normalize("NFD", name)
     no_marks = "".join(c for c in nfd if not unicodedata.combining(c))
     return "".join(c.lower() for c in no_marks if c.isalnum())
+
+
+_PLACEHOLDER_RE = re.compile(r"\b(trialist|dummy)\b", re.IGNORECASE)
+
+
+def is_placeholder(ext: "NewExternalPlayer") -> bool:
+    """
+    True for provider stand-in records rather than real people: IMPECT uses
+    "Trialist", "Trialist A/B/C" for unnamed trialists and first name "Dummy"
+    (common name like "Seven Cambridge United UEighteen") for unidentified
+    youth players. They are never linked or minted, so they never get a
+    CAFC_PLAYER_ID and their minutes stay out of player stats.
+    """
+    text = " ".join([ext.source_name or "", ext.source_first_name or "", ext.source_last_name or ""])
+    return bool(_PLACEHOLDER_RE.search(text))
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +302,15 @@ def classify_one(
             reason="on hold in PLAYER_IDENTITY_HOLDS (awaiting review)",
         )
 
-    # 3. Name+DOB lookup against CORE.PLAYERS.
+    # 3. Provider placeholders (trialists, dummy youth players) are never real people.
+    if is_placeholder(ext):
+        return MatchDecision(
+            external=ext,
+            outcome="HELD",
+            reason="placeholder record (Trialist/Dummy), not a real player",
+        )
+
+    # 4. Name+DOB lookup against CORE.PLAYERS.
     key = (normalize_name(ext.source_name), ext.source_birth_date)
     matches = lookup.get(key, [])
 
