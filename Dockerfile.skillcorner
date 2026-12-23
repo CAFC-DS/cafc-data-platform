@@ -1,0 +1,16 @@
+# Weekly SkillCorner sync (Railway service `skillcorner-sync`, cron "0 6 * * 0" UTC).
+# Same command for a re-backfill: run the service once with start command
+#   python -u -m python.extract.skillcorner.sync --full --triggered-by railway-backfill
+# Variables: SKILLCORNER_API_KEY, SNOWFLAKE_ACCOUNT / USER / ROLE / WAREHOUSE /
+# DATABASE, and SNOWFLAKE_PRIVATE_KEY (PEM text; python/_snowflake.py reads it).
+FROM python:3.11-slim
+
+WORKDIR /app
+RUN pip install --no-cache-dir requests python-dotenv pandas "cryptography>=42.0.0" \
+    "snowflake-connector-python[pandas]>=3.6.0"
+
+COPY python/__init__.py python/_snowflake.py python/
+COPY python/extract/__init__.py python/extract/
+COPY python/extract/skillcorner/ python/extract/skillcorner/
+
+CMD ["python", "-u", "-m", "python.extract.skillcorner.sync", "--triggered-by", "railway"]

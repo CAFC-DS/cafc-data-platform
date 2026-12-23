@@ -94,6 +94,9 @@ class _FakeCursor:
     def fetchone(self):
         return self._result
 
+    def fetchall(self):
+        return []
+
 
 class _FakeConn:
     def __init__(self, name="c"):
@@ -138,3 +141,13 @@ def test_store_reconnects_before_session_token_expires():
     assert store.conn is made[0] and first.closed
     now[0] += 60
     assert store.conn is made[0] and len(made) == 1
+
+
+def test_dynamic_status_counts_only_current_version_loads_as_loaded():
+    from python.extract.skillcorner.store import SnowflakeStore
+    store = SnowflakeStore(_FakeConn())
+    store.dynamic_events_status()
+    sql, params = store.conn.executed[-1]
+    assert params == {"version": "3"}
+    assert "DATA_VERSION = %(version)s" in sql
+    assert "loaded_old_version" in sql

@@ -15,6 +15,12 @@
 
   Column list generated from a live record (2026-12-08); SkillCorner columns
   added later stay available in RECORD in the raw table.
+
+  API data version 4.0 (from 2026-12-09) adds elite-sprint counts/distances and
+  physical_quality_index (0-6), and drops physical_check_passed (null on 4.0
+  rows). 4.0 is a reprocessed model: shared metrics differ slightly from 3.0.3
+  (e.g. HSR distance a few % higher), so compare seasons on data_version. The
+  archive (Championship 2025/26) is the pre-4.0 model and can't be upgraded.
 */
 
 with latest_load as (
@@ -205,6 +211,26 @@ api as (
         r.record:"explacceltohsr_count_h2_otip"::float as explacceltohsr_count_h2_otip,
         r.record:"explacceltosprint_count_h2_otip"::float as explacceltosprint_count_h2_otip,
         r.record:"cod_count_h2_otip"::float as cod_count_h2_otip,
+        r.record:"elitesprint_count_full_all"::float as elitesprint_count_full_all,
+        r.record:"elitesprint_count_full_tip"::float as elitesprint_count_full_tip,
+        r.record:"elitesprint_count_full_otip"::float as elitesprint_count_full_otip,
+        r.record:"elitesprint_count_h1_all"::float as elitesprint_count_h1_all,
+        r.record:"elitesprint_count_h1_tip"::float as elitesprint_count_h1_tip,
+        r.record:"elitesprint_count_h1_otip"::float as elitesprint_count_h1_otip,
+        r.record:"elitesprint_count_h2_all"::float as elitesprint_count_h2_all,
+        r.record:"elitesprint_count_h2_tip"::float as elitesprint_count_h2_tip,
+        r.record:"elitesprint_count_h2_otip"::float as elitesprint_count_h2_otip,
+        r.record:"elitesprint_distance_full_all"::float as elitesprint_distance_full_all,
+        r.record:"elitesprint_distance_full_tip"::float as elitesprint_distance_full_tip,
+        r.record:"elitesprint_distance_full_otip"::float as elitesprint_distance_full_otip,
+        r.record:"elitesprint_distance_h1_all"::float as elitesprint_distance_h1_all,
+        r.record:"elitesprint_distance_h1_tip"::float as elitesprint_distance_h1_tip,
+        r.record:"elitesprint_distance_h1_otip"::float as elitesprint_distance_h1_otip,
+        r.record:"elitesprint_distance_h2_all"::float as elitesprint_distance_h2_all,
+        r.record:"elitesprint_distance_h2_tip"::float as elitesprint_distance_h2_tip,
+        r.record:"elitesprint_distance_h2_otip"::float as elitesprint_distance_h2_otip,
+        r.record:"physical_quality_index"::float as physical_quality_index,
+        r.data_version,
         'api' as source,
         r.load_id,
         r.loaded_at
@@ -391,6 +417,26 @@ archive as (
         try_to_double(a."EXPLOSIVE_ACCELERATION_TO_HSR_COUNT_2_OTIP") as explacceltohsr_count_h2_otip,
         try_to_double(a."EXPLOSIVE_ACCELERATION_TO_SPRINT_COUNT_2_OTIP") as explacceltosprint_count_h2_otip,
         try_to_double(a."CHANGE_OF_DIRECTION_COUNT_2_OTIP") as cod_count_h2_otip,
+        null::float as elitesprint_count_full_all,
+        null::float as elitesprint_count_full_tip,
+        null::float as elitesprint_count_full_otip,
+        null::float as elitesprint_count_h1_all,
+        null::float as elitesprint_count_h1_tip,
+        null::float as elitesprint_count_h1_otip,
+        null::float as elitesprint_count_h2_all,
+        null::float as elitesprint_count_h2_tip,
+        null::float as elitesprint_count_h2_otip,
+        null::float as elitesprint_distance_full_all,
+        null::float as elitesprint_distance_full_tip,
+        null::float as elitesprint_distance_full_otip,
+        null::float as elitesprint_distance_h1_all,
+        null::float as elitesprint_distance_h1_tip,
+        null::float as elitesprint_distance_h1_otip,
+        null::float as elitesprint_distance_h2_all,
+        null::float as elitesprint_distance_h2_tip,
+        null::float as elitesprint_distance_h2_otip,
+        null::float as physical_quality_index,
+        null::varchar as data_version,
         'archive_2026_12_08' as source,
         null as load_id,
         null::timestamp_ntz as loaded_at

@@ -41,7 +41,8 @@ Snowflake becomes the single home for SkillCorner data. Today the useful SkillCo
   "Finished" and "in progress" aren't hard-coded. Each run decides from the match statuses (`closed` vs `not_started`), and a season moves to finished once every match is closed.
 - **Championship 2025/26 (edition 1216):** physical returns 403, GI is still available.
 - **Backup:** `SKILLCORNER_RAW.PHYSICAL_SUMMARY` was cloned to `CAFC_DB.SKILLCORNER_ARCHIVE.PHYSICAL_SUMMARY_2026_12_08` (84,849 rows, hash verified; DDL in `snowflake/ddl/20261208_skillcorner_archive_physical_summary.sql`).
-- **Physical endpoint:** `GET /physical/?competition_edition=<id>&group_by=player,match&average_per=match&response_format=json&data_version=3.0.3` returns one row per player per match for a whole season.
+- **Physical endpoint:** `GET /physical/?competition_edition=<id>&group_by=player,match&average_per=match&response_format=json&data_version=4.0` returns one row per player per match for a whole season.
+  - Version 4.0 (switched 2026-12-09; was 3.0.3) is the newest the API accepts. It adds elite-sprint metrics and `physical_quality_index`, drops `physical_check_passed`, and reprocesses every metric slightly. The load watermark includes the data version, so a version change re-pulls finished seasons once. GI (`data_version=3`) and dynamic events (2 or 3) have no v4.
   - It's paged with an `after` cursor.
   - `period=full,h1,h2` and `possession=all,tip,otip` add the half and in/out-of-possession splits (the old table's 178 columns).
 - **GI endpoints:** `GET /metrics/game_intelligence/{in_possession/off_ball_runs, in_possession/passing_options, in_possession/player_possessions, in_possession/passes, out_of_possession/on_ball_engagements}/?competition_edition=<id>&data_version=3` returns player-match rows with `match_id`.
@@ -131,11 +132,12 @@ Storing whole API rows as VARIANT means a new or renamed SkillCorner column neve
   - not-null keys
   - every licensed season has rows after a run
 
-### Schedule: `.github/workflows/skillcorner-weekly.yml`
+### Schedule: Railway service `skillcorner-sync`
 
-- Weekly cron with the repo's London-time gate (both UTC hours triggered, one runs), plus `workflow_dispatch`.
-- Default: Sunday 07:00 London, so it finishes before data_scoring's Sunday 09:00 UTC refresh.
-- Secrets: `SKILLCORNER_API_KEY` plus the existing Snowflake key-pair secrets.
+- Moved from GitHub Actions on 2026-12-09 so every loader runs in one place (GitHub's 6-hour job limit also rules out re-backfills there).
+- Image `Dockerfile.skillcorner`; Railway cron `0 6 * * 0` (UTC), alongside `impect-backfill` and finished well before `scout-refresh` at 09:00 UTC.
+- Variables: `SKILLCORNER_API_KEY` plus the Snowflake variables `impect-backfill` uses (`SNOWFLAKE_PRIVATE_KEY` holds the PEM text).
+- Re-backfill: run the service once with `--full` in its start command.
 
 ### Backfill (one-off) vs weekly loader
 

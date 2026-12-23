@@ -67,5 +67,12 @@ def watermark_hash(data_collections: Any) -> str:
     return hashlib.sha256(json.dumps(data_collections, sort_keys=True).encode()).hexdigest()
 
 
+def dataset_watermark(data_collections: Any, data_version: Optional[str]) -> str:
+    """Watermark for one dataset's load: the season's data collections plus the
+    API data version it was pulled with, so a version bump re-pulls finished
+    seasons once."""
+    return watermark_hash({"data_collections": data_collections, "data_version": data_version})
+
+
 def needs_pull(state: str, current_hash: str, last_hash: Optional[str], full: bool) -> bool:
     return full or last_hash is None or state == "in_progress" or current_hash != last_hash

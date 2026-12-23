@@ -313,7 +313,7 @@ exploring what's available.
 
 ## 3. SkillCorner physical + game intelligence (`SKILLCORNER_RAW`)
 
-Loaded by `python/extract/skillcorner/sync.py`: a one-off backfill, then weekly through `.github/workflows/skillcorner-weekly.yml` (Sunday 07:00 London). Design: `docs/superpowers/specs/2026-12-08-skillcorner-weekly-pipeline-design.md`.
+Loaded by `python/extract/skillcorner/sync.py`: a one-off backfill, then weekly on the Railway service `skillcorner-sync` (`Dockerfile.skillcorner`, Sunday 06:00 UTC). Design: `docs/superpowers/specs/2026-12-08-skillcorner-weekly-pipeline-design.md`.
 
 ### What to query
 
@@ -326,7 +326,9 @@ Use the dbt staging views, schema `SKILLCORNER_RAW_STAGING`. Each has one row pe
 | `stg_skillcorner__matches`, `stg_skillcorner__editions` | Matches, and the licensed seasons with physical/GI licence flags. |
 | `int_skillcorner__player_bridge` | `skillcorner_player_id` → `impect_player_id`, one-to-one links only. It covers 99.7% of physical minutes. |
 
-The physical data is stored as match totals. For per-60-minutes-ball-in-play figures, use `(metric_full_tip + metric_full_otip) / (minutes_full_tip + minutes_full_otip) * 60`. This matches SkillCorner's own p60bip to within 0.16%. Filter on `physical_check_passed` / `gi_check_passed` where quality matters.
+The physical data is stored as match totals. For per-60-minutes-ball-in-play figures, use `(metric_full_tip + metric_full_otip) / (minutes_full_tip + minutes_full_otip) * 60`. This matches SkillCorner's own p60bip to within 0.16%. Filter on `gi_check_passed` where GI quality matters.
+
+Physical data is SkillCorner data version 4.0 from 2026-12-09 (`data_version` column). 4.0 adds elite-sprint counts and distances (`elitesprint_*`) and `physical_quality_index` (0–6, higher is better), and replaces `physical_check_passed` (null on 4.0 rows). It's a reprocessed model, so shared metrics differ slightly from the old 3.0.3 figures (for example, HSR distance a few percent higher). Championship 2025/26 comes from the archive and stays on the old model; compare it with other seasons with that in mind.
 
 ### Raw tables
 
@@ -334,7 +336,7 @@ The raw tables hold every API row verbatim in `RECORD` (VARIANT). They're append
 
 - `PHYSICAL_PLAYER_MATCH`
 - `GI_PLAYER_MATCH` (with `GI_FAMILY`)
-- `GI_DYNAMIC_EVENTS`: one row per event, about 4,300 per match, 310 fields as strings. Not modelled in dbt yet; query `RECORD:"event_type"` etc. directly.
+- `GI_DYNAMIC_EVENTS`: one row per event, about 4,300 per match, as strings. Not modelled in dbt yet; query `RECORD:"event_type"` etc. directly. Rows with `DATA_VERSION = '3'` (from 2026-12-09) have 322 fields, including the expected-possession-value columns (`possession_epv_*`, `pass_epv_*`, `pass_reception_epv_*`). Older rows (`DATA_VERSION` null) are version 2 and are being re-pulled; until then a match can appear under both, so filter on `DATA_VERSION = '3'`, or take each match's latest `LOAD_ID`.
 - `MATCHES`
 - `COMPETITION_EDITIONS`
 - `DATA_COLLECTIONS`

@@ -31,7 +31,7 @@ from typing import Optional
 
 from . import fetch
 from .client import SkillCornerError, redact
-from .editions import discover, needs_pull, season_state, watermark_hash
+from .editions import dataset_watermark, discover, needs_pull, season_state, watermark_hash
 
 NO_DATA_STATUSES = {400, 403, 404}
 # 400 = "Data does not meet the quality standard" (live 2026-12-08); SkillCorner
@@ -45,6 +45,8 @@ def _should_fetch(status: Optional[str], match_day: Optional[date], retry_missin
         return True
     if status == "loaded":
         return False
+    if status == "loaded_old_version":
+        return True
     if retry_missing:
         return True
     return status == "http_400" and match_day is not None and (today - match_day).days <= QUALITY_RETRY_DAYS
@@ -91,8 +93,10 @@ def run(client, store, editions: Optional[list[int]] = None, full: bool = False,
                 failed.append((ed.id, "matches", _safe(exc, token)))
                 continue
             state, wm = season_state(matches), watermark_hash(dc)
-            do_physical = ed.physical and needs_pull(state, wm, last["physical"].get(ed.id), full)
-            do_gi = ed.gi and needs_pull(state, wm, last["gi"].get(ed.id), full)
+            wm_physical = dataset_watermark(dc, fetch.PHYSICAL_PARAMS["data_version"])
+            wm_gi = dataset_watermark(dc, fetch.GI_BASE_PARAMS["data_version"])
+            do_physical = ed.physical and needs_pull(state, wm_physical, last["physical"].get(ed.id), full)
+            do_gi = ed.gi and needs_pull(state, wm_gi, last["gi"].get(ed.id), full)
             plan.append({"edition": ed.id, "name": ed.name, "state": state,
                          "physical": do_physical, "gi": do_gi})
             if ed.gi:
@@ -115,7 +119,7 @@ def run(client, store, editions: Optional[list[int]] = None, full: bool = False,
                 try:
                     data, params = fetch.fetch_physical(client, ed.id)
                     insert("PHYSICAL_PLAYER_MATCH", data, ed.id, data_version=params["data_version"],
-                           request_params=params, watermark_hash=wm)
+                           request_params=params, watermark_hash=wm_physical)
                 except Exception as exc:  # noqa: BLE001
                     failed.append((ed.id, "physical", _safe(exc, token)))
             if do_gi:
@@ -126,7 +130,7 @@ def run(client, store, editions: Optional[list[int]] = None, full: bool = False,
                     # them, so the watermark can't mark a half-loaded season done.
                     rows["GI_PLAYER_MATCH"] += store.insert_load_many("GI_PLAYER_MATCH", [
                         (data, meta(ed.id, load_id, gi_family=fam, data_version=params["data_version"],
-                                    request_params=params, watermark_hash=wm))
+                                    request_params=params, watermark_hash=wm_gi))
                         for fam, (data, params) in pulled.items()])
                 except Exception as exc:  # noqa: BLE001
                     failed.append((ed.id, "gi", _safe(exc, token)))
@@ -144,7 +148,9 @@ def run(client, store, editions: Optional[list[int]] = None, full: bool = False,
                 eid = buffer[0][1]
                 try:
                     insert("GI_DYNAMIC_EVENTS", [e for _, _, evs in buffer for e in evs], eid,
-                           request_params={"match_ids": [m for m, _, _ in buffer]})
+                           data_version=fetch.DYNAMIC_EVENTS_PARAMS["data_version"],
+                           request_params={**fetch.DYNAMIC_EVENTS_PARAMS,
+                                           "match_ids": [m for m, _, _ in buffer]})
                 except Exception as exc:  # noqa: BLE001
                     failed.append((eid, "dynamic_events", _safe(exc, token)))
                     buffer.clear()

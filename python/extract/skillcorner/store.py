@@ -16,6 +16,8 @@ from typing import Iterable, Optional
 import pandas as pd
 from snowflake.connector.pandas_tools import write_pandas
 
+from .fetch import DYNAMIC_EVENTS_PARAMS
+
 SCHEMA = "CAFC_DB.SKILLCORNER_RAW"
 COMMON = ["LOAD_ID", "INGESTION_RUN_ID", "COMPETITION_EDITION_ID", "DATA_VERSION", "WATERMARK_HASH"]
 TABLE_COLUMNS = {
@@ -52,11 +54,18 @@ def build_load_frame(parts: list[tuple[list[dict], dict]]) -> pd.DataFrame:
 # Latest outcome per match. A match with rows in GI_DYNAMIC_EVENTS counts as
 # loaded even without a status row (insert succeeded, status write failed), so
 # it is never fetched and appended twice.
+# A match counts as 'loaded' only if GI_DYNAMIC_EVENTS holds it at the current
+# data version. A 'loaded' status row can't prove its version (rows before
+# 2026-12-09 were version 2), so it reads as 'loaded_old_version' and is re-pulled.
 DYNAMIC_STATUS_SQL = f"""
 SELECT MATCH_ID, STATUS FROM (
-    SELECT MATCH_ID, STATUS, CHECKED_AT FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS
+    SELECT MATCH_ID,
+           IFF(STATUS = 'loaded', 'loaded_old_version', STATUS) AS STATUS,
+           CHECKED_AT
+    FROM {SCHEMA}.DYNAMIC_EVENTS_STATUS
     UNION ALL
     SELECT DISTINCT MATCH_ID, 'loaded', '9999-12-31'::TIMESTAMP_NTZ FROM {SCHEMA}.GI_DYNAMIC_EVENTS
+    WHERE DATA_VERSION = %(version)s
 )
 QUALIFY ROW_NUMBER() OVER (PARTITION BY MATCH_ID ORDER BY CHECKED_AT DESC) = 1
 """
@@ -135,7 +144,7 @@ class SnowflakeStore:
     def dynamic_events_status(self) -> dict[int, str]:
         """Latest dynamic-events outcome per match ('loaded' or 'http_<code>')."""
         with self.conn.cursor() as cur:
-            cur.execute(DYNAMIC_STATUS_SQL)
+            cur.execute(DYNAMIC_STATUS_SQL, {"version": DYNAMIC_EVENTS_PARAMS["data_version"]})
             return {int(m): st for m, st in cur.fetchall()}
 
     def record_dynamic_status(self, rows: Iterable[tuple]) -> None:

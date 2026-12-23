@@ -1,8 +1,11 @@
 from python.extract.skillcorner import sync
 from python.extract.skillcorner.client import SkillCornerError
-from python.extract.skillcorner.editions import watermark_hash
+from python.extract.skillcorner.editions import dataset_watermark, watermark_hash
+from python.extract.skillcorner.fetch import GI_BASE_PARAMS, PHYSICAL_PARAMS
 
 DC = {"version": 1}
+PHYS_H = dataset_watermark(DC, PHYSICAL_PARAMS["data_version"])
+GI_H = dataset_watermark(DC, GI_BASE_PARAMS["data_version"])
 
 
 def _ed(eid, gender="male"):
@@ -111,8 +114,7 @@ def tables_for(store, eid, table):
 
 def test_finished_season_with_same_watermark_is_skipped():
     client = FakeClient([_ed(890)], [_ed(890)], {890: closed(1, 2)})
-    h = watermark_hash(DC)
-    store = FakeStore({"physical": {890: h}, "gi": {890: h}}, status={1: "loaded", 2: "loaded"})
+    store = FakeStore({"physical": {890: PHYS_H}, "gi": {890: GI_H}}, status={1: "loaded", 2: "loaded"})
     summary = sync.run(client, store)
     assert tables_for(store, 890, "PHYSICAL_PLAYER_MATCH") == []
     assert tables_for(store, 890, "GI_PLAYER_MATCH") == []
@@ -123,8 +125,7 @@ def test_finished_season_with_same_watermark_is_skipped():
 def test_in_progress_season_always_pulled():
     matches = closed(1) + [{"id": 2, "status": "not_started"}]
     client = FakeClient([_ed(1569)], [_ed(1569)], {1569: matches})
-    h = watermark_hash(DC)
-    store = FakeStore({"physical": {1569: h}, "gi": {1569: h}})
+    store = FakeStore({"physical": {1569: PHYS_H}, "gi": {1569: GI_H}})
     sync.run(client, store, dynamic_events=False)
     assert len(tables_for(store, 1569, "PHYSICAL_PLAYER_MATCH")) == 1
     gi = tables_for(store, 1569, "GI_PLAYER_MATCH")
@@ -132,8 +133,21 @@ def test_in_progress_season_always_pulled():
         ["off_ball_runs", "passing_options", "player_possessions", "passes", "on_ball_engagements"])
     assert len({i[2]["load_id"] for i in gi}) == 1
     phys = tables_for(store, 1569, "PHYSICAL_PLAYER_MATCH")[0][2]
-    assert phys["watermark_hash"] == h and phys["data_version"] == "3.0.3"
+    assert phys["watermark_hash"] == PHYS_H and phys["data_version"] == "4.0"
     assert phys["ingestion_run_id"] == 99
+
+
+def test_physical_repulled_when_data_version_changes():
+    """A finished season loaded under an older physical version is pulled again
+    under the new one; GI, whose version didn't change, is not."""
+    client = FakeClient([_ed(890)], [_ed(890)], {890: closed(1, 2)})
+    old = dataset_watermark(DC, "3.0.3")
+    store = FakeStore({"physical": {890: old}, "gi": {890: GI_H}}, status={1: "loaded", 2: "loaded"})
+    sync.run(client, store)
+    phys = tables_for(store, 890, "PHYSICAL_PLAYER_MATCH")
+    assert len(phys) == 1 and phys[0][2]["data_version"] == "4.0"
+    assert phys[0][2]["watermark_hash"] == PHYS_H
+    assert tables_for(store, 890, "GI_PLAYER_MATCH") == []
 
 
 def test_gi_family_failure_inserts_nothing_for_that_edition():
@@ -175,6 +189,16 @@ def test_dynamic_events_skip_done_and_record_http_status():
     assert len(ev) == 1 and ev[0][1] == 2 and "match_id" not in ev[0][2]
     assert summary["dynamic_matches_loaded"] == 1 and summary["dynamic_matches_no_data"] == 1
     assert summary["failed"] == []
+
+
+def test_dynamic_events_from_an_older_version_are_refetched():
+    client = FakeClient([], [_ed(7)], {7: closed(100, 200)})
+    store = FakeStore(status={100: "loaded_old_version", 200: "loaded"})
+    sync.run(client, store)
+    fetched = [p for p, _ in client.calls if "dynamic_events" in p]
+    assert fetched == ["/match/100/dynamic_events/"]
+    ev = [i for i in store.inserts if i[0] == "GI_DYNAMIC_EVENTS"]
+    assert len(ev) == 1 and ev[0][2]["data_version"] == "3"
 
 
 def test_dynamic_events_only_closed_matches_in_gi_editions():
