@@ -16,7 +16,7 @@ Three raw data sources exist in `CAFC_DB`, at three different levels of
 | Impect match events | `CAFC_DB.IMPECT_RAW.EVENTS` | **Yes** — fully typed columns | 2021/22 season onward, most competitions (see below) |
 | Impect match KPIs | `CAFC_DB.IMPECT_RAW.MATCH_PLAYER_KPIS` / `.MATCH_SQUAD_KPIS` | **Yes** — long format (one row per player, position and KPI) | Every in-scope league from December 2026; the Championship's older history stays in `CHAMPIONSHIP_PLAYER_KPIS` (`stg_impect__match_player_kpis` unions the two) |
 | DVMS (Opta + Second Spectrum) | `CAFC_DB.DVMS_RAW.FIXTURES` / `.ASSETS` / `.POSITIONAL_STAGE` | **No** — raw XML/CSV/JSONL, needs parsing | 2025/26 season only (Championship) |
-| SkillCorner physical data | `CAFC_DB.SKILLCORNER_RAW.PHYSICAL_SUMMARY` | **Yes** — flat columns | 2024/25 + 2025/26 (Championship, League One), plus partial European coverage |
+| SkillCorner physical + game intelligence | `CAFC_DB.SKILLCORNER_RAW_STAGING.stg_skillcorner__*` (raw: `SKILLCORNER_RAW`) | **Yes**, typed staging views | Every licensed men's season: 34 physical / 17 GI (mostly 2026/27), plus archived Championship 2025/26 physical |
 
 There is also a separate, older, ungoverned database — `CAFC_TEST_ANALYSIS`
 — that most of the club's *existing* report tooling (`board-post-match-report`,
@@ -311,51 +311,56 @@ exploring what's available.
 
 ---
 
-## 3. SkillCorner physical data (`SKILLCORNER_RAW.PHYSICAL_SUMMARY`)
+## 3. SkillCorner physical + game intelligence (`SKILLCORNER_RAW`)
 
-Flat, queryable, no parsing needed — one row per (match, player).
+Loaded by `python/extract/skillcorner/sync.py`: a one-off backfill, then weekly through `.github/workflows/skillcorner-weekly.yml` (Sunday 07:00 London). Design: `docs/superpowers/specs/2026-12-08-skillcorner-weekly-pipeline-design.md`.
 
-### Auth (undocumented publicly, reverse-engineered)
+### What to query
 
-Not a header — a `token` query parameter on every request
-(`?token=<api_key>`). Every header-based scheme (`Authorization: Token/
-Bearer/Api-Key`, `X-Api-Key`) fails.
+Use the dbt staging views, schema `SKILLCORNER_RAW_STAGING`. Each has one row per (match, player), typed columns, the latest load per season, and men's competitions only.
 
-### Coverage — check before assuming a competition/season is in scope
+| View | Contents |
+|---|---|
+| `stg_skillcorner__physical_player_match` | Physical match totals. Every metric is split `_{full,h1,h2}_{all,tip,otip}` (e.g. `hsr_distance_h1_tip`), plus `psv99`, `peak_velocity` and the time-to metrics. `source` is `api`, or `archive_2026_12_08` for Championship 2025/26 (see below). |
+| `stg_skillcorner__gi_off_ball_runs`, `__gi_passing_options`, `__gi_player_possessions`, `__gi_passes`, `__gi_on_ball_engagements` | Game intelligence match totals, including the variant split columns (phase of play, pressure, line breaks, run and engagement type). |
+| `stg_skillcorner__matches`, `stg_skillcorner__editions` | Matches, and the licensed seasons with physical/GI licence flags. |
+| `int_skillcorner__player_bridge` | `skillcorner_player_id` → `impect_player_id`, one-to-one links only. It covers 99.7% of physical minutes. |
 
-The account's real match access is **not** limited to Charlton's own
-competition. Confirmed live (2026-07-27): 7 (competition, season) pairs, 3,005
-matches total — English Championship (24/25 + 25/26), League One (24/25),
-League Two (24/25), plus partial Eredivisie/Allsvenskan/Scottish Premiership
-coverage. This tracks Charlton's actual competition history (League One last
-season, Championship this season) rather than being an arbitrary bundle.
-Every earlier season (back to 2019/20, which *is* listed in SkillCorner's own
-catalogue) returns zero matches for this account — listed in the catalogue
-doesn't mean accessible.
+The physical data is stored as match totals. For per-60-minutes-ball-in-play figures, use `(metric_full_tip + metric_full_otip) / (minutes_full_tip + minutes_full_otip) * 60`. This matches SkillCorner's own p60bip to within 0.16%. Filter on `physical_check_passed` / `gi_check_passed` where quality matters.
 
-```sql
-select count(*), count(distinct MATCH_ID)
-from CAFC_DB.SKILLCORNER_RAW.PHYSICAL_SUMMARY
+### Raw tables
+
+The raw tables hold every API row verbatim in `RECORD` (VARIANT). They're append-only: one `LOAD_ID` per season × dataset pull.
+
+- `PHYSICAL_PLAYER_MATCH`
+- `GI_PLAYER_MATCH` (with `GI_FAMILY`)
+- `GI_DYNAMIC_EVENTS`: one row per event, about 4,300 per match, 310 fields as strings. Not modelled in dbt yet; query `RECORD:"event_type"` etc. directly.
+- `MATCHES`
+- `COMPETITION_EDITIONS`
+- `DATA_COLLECTIONS`
+- `DYNAMIC_EVENTS_STATUS`
+
+### Coverage
+
+Coverage is whatever the licence allows, discovered live each run. As of 2026-12-08 that's 34 men's seasons for physical and 17 for GI, mostly 2026/27, plus a few 2023/24–2025/26 seasons. Nothing older is reachable. Check `stg_skillcorner__editions`.
+
+### Championship 2025/26 physical: archive only
+
+The licence for it was withdrawn (the API returns 403). Its 556 matches exist only in `CAFC_DB.SKILLCORNER_ARCHIVE.PHYSICAL_SUMMARY_2026_12_08`, a read-only snapshot of the July 2026 `PHYSICAL_SUMMARY` table. Staging maps it onto the API column names. Never drop or reload either table. GI for that season still comes from the API.
+
+### Gotchas
+
+- **Auth:** a `token` query parameter. Header schemes are rejected.
+- **Match lists:** for some leagues SkillCorner lists only matches already played. A season counts as finished only once every match is closed and the last is 90+ days old.
+- **Dynamic events HTTP 400** ("Data does not meet the quality standard") happens on some matches. It's retried for 30 days; `--retry-missing` forces a retry.
+
+### Running it
+
+```bash
+python -m python.extract.skillcorner.sync --dry-run              # what would be pulled
+python -m python.extract.skillcorner.sync --editions 1569        # one season
+python -m python.extract.skillcorner.sync --full                 # backfill (ignore watermarks)
 ```
-
-To discover what's currently accessible rather than trust a hardcoded list,
-use `skillcorner_api.get_available_competition_editions()` in
-`python/extract/skillcorner/` — it pages through every match the account can
-see and reduces to distinct competition/edition pairs.
-
-### Gotcha: matches with no physical data return a plain 404
-
-Not every match in a covered competition/season necessarily has physical
-data — some return HTTP 404. `load_physical_summary.py` handles this (skip
-and continue); if you're querying the API directly, don't assume every match
-ID in a season succeeds.
-
-### Extending it
-
-`python load_physical_summary.py --all-available` (discovers and backfills
-every accessible competition/edition) or `--competition-edition <id>` /
-`--match-ids <ids>` for a narrower pull. GitHub Actions workflow:
-`.github/workflows/skillcorner-backfill.yml`.
 
 ---
 
