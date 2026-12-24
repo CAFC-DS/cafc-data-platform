@@ -1,0 +1,80 @@
+version: 2
+
+# Uniqueness of (match_id, player_id) per model: dbt/tests/singular/stg_skillcorner__*_unique.sql
+
+models:
+  - name: stg_skillcorner__editions
+    description: Licensed SkillCorner seasons (latest sighting), with gender for the women's filter.
+    columns:
+      - name: competition_edition_id
+        data_tests: [not_null, unique]
+  - name: stg_skillcorner__matches
+    description: SkillCorner matches, latest load per season.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+  - name: stg_skillcorner__physical_player_match
+    description: Physical match totals per player x match (API, plus archived Championship 2025/26).
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+      - name: source
+        data_tests:
+          - accepted_values:
+              values: ['api', 'archive_2026_12_08']
+  - name: stg_skillcorner__gi_off_ball_runs
+    description: Game intelligence 'off_ball_runs' match totals per player x match, with variant splits.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+  - name: stg_skillcorner__gi_passing_options
+    description: Game intelligence 'passing_options' match totals per player x match, with variant splits.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+  - name: stg_skillcorner__gi_player_possessions
+    description: Game intelligence 'player_possessions' match totals per player x match, with variant splits.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+  - name: stg_skillcorner__gi_passes
+    description: Game intelligence 'passes' match totals per player x match, with variant splits.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+  - name: stg_skillcorner__gi_on_ball_engagements
+    description: Game intelligence 'on_ball_engagements' match totals per player x match, with variant splits.
+    columns:
+      - name: match_id
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: competition_edition_id
+        data_tests: [not_null]
+  - name: int_skillcorner__player_bridge
+    description: One-to-one SkillCorner player id -> IMPECT player id links (ambiguous ids dropped). Uniqueness tests in dbt/tests/singular/.
+    columns:
+      - name: skillcorner_player_id
+        data_tests: [not_null]
+      - name: impect_player_id
+        data_tests: [not_null]

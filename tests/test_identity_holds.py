@@ -55,3 +55,21 @@ def test_fetch_holds_reads_held_and_ignored_and_tolerates_missing_table():
     c = Cur(False)
     assert matcher.fetch_holds(c, "IMPECT") == {"11", "12"} and "'IGNORED'" in c.sql
     assert matcher.fetch_holds(Cur(True), "IMPECT") == set()
+
+
+def test_trialist_is_held_not_minted():
+    d = classify_one(NewExternalPlayer("IMPECT", "234837", "Trialist", None, "Trialist", "A"), {}, {})
+    assert d.outcome == "HELD" and d.cafc_player_id is None
+
+
+def test_dummy_youth_player_is_held():
+    ext = NewExternalPlayer("IMPECT", "360320", "Seven Cambridge United UEighteen", None, "Dummy", "Seven Cambridge United UEighteen")
+    assert classify_one(ext, {}, {}).outcome == "HELD"
+
+
+def test_override_beats_placeholder_rule():
+    assert classify_one(_ext("1", "Trialist"), {"1": 42}, {}).outcome == "OVERRIDE"
+
+
+def test_names_containing_the_words_are_not_caught():
+    assert classify_one(_ext("1", "Dummyson Trialistova"), {}, {}).outcome == "MINT_NEW"

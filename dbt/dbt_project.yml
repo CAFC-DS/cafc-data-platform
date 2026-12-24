@@ -90,6 +90,9 @@ models:
         +enabled: "{{ var('fmdb_enabled', false) }}"   # off until rollout, see vars
         +schema: FMDB_RAW_STAGING
         +tags: [staging, fmdb]
+      skillcorner:
+        +schema: SKILLCORNER_RAW_STAGING   # views live alongside the raw they wrap
+        +tags: [staging, skillcorner]
 
     canonical:
       dimensions:

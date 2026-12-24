@@ -45,6 +45,9 @@ sources:
       - name: PLAYER_IDENTITY_CANDIDATES
         description: "Ambiguous-match queue. One row per (external, candidate) pair when matcher couldn't disambiguate."
 
+      - name: PLAYER_IDENTITY_HOLDS
+        description: "Players held back from linking or minting (STATUS HELD or IGNORED); written by reviewers."
+
       - name: FIXTURES
         description: "Canonical fixtures. CAFC_FIXTURE_ID is the surrogate."
         columns:
