@@ -235,6 +235,12 @@ api as (
         r.load_id,
         r.loaded_at
     from latest_load r
+    -- SkillCorner can list one match under two editions (e.g. a match in both
+    -- Argentina's 1st and 2nd phase): keep one row per (match, player), from the
+    -- most recent load.
+    qualify row_number() over (
+        partition by r.record:"match_id"::number, r.record:"player_id"::number
+        order by r.loaded_at desc, r.competition_edition_id desc) = 1
 ),
 
 archive as (
