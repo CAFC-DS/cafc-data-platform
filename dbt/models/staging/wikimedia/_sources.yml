@@ -1,0 +1,34 @@
+version: 2
+
+# ============================================================================
+# WIKIMEDIA_RAW source tables (snowflake/ddl/20261210_wikimedia_raw.sql),
+# written by python/extract/wikimedia/photos.py. Append-only: a (QID, file)
+# pair that Wikidata drops gets an ENTITY_IMAGE_REMOVALS row, never a delete,
+# so "current" is derived here: a pair with no removal loaded after it.
+# Only references and licence metadata are stored; image files are not.
+# ============================================================================
+
+sources:
+  - name: wikimedia
+    description: >
+      Player photo references: which Wikimedia Commons file Wikidata lists as a
+      player's image (property P18), and the file's author and licence from the
+      Commons API. Free-licensed files only are shown downstream; CC BY and
+      CC BY-SA need the credit line.
+    database: CAFC_DB
+    schema: WIKIMEDIA_RAW
+    config:
+      enabled: "{{ var('reep_enabled', false) }}"   # off until rollout (dbt_project.yml vars)
+
+    tables:
+      - name: ENTITY_IMAGES
+        description: "A row when a (QID, PROPERTY, FILE_NAME) pair first appears (or reappears after a removal)."
+        columns:
+          - name: QID
+            tests: [not_null]
+          - name: FILE_NAME
+            tests: [not_null]
+      - name: ENTITY_IMAGE_REMOVALS
+        description: "A pair that disappeared from Wikidata. Current = no removal with LOADED_AT after the pair's ENTITY_IMAGES row."
+      - name: COMMONS_FILES
+        description: "Commons imageinfo (RECORD, full JSON incl. extmetadata) per file; a new version row only when RECORD_HASH changes. Latest LOADED_AT wins."

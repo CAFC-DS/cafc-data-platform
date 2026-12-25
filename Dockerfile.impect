@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt "snowflake-connector-python[p
     "cryptography>=42.0.0" \
     "dbt-core~=1.11.0" "dbt-snowflake~=1.11.0" pyyaml
 
-COPY python/__init__.py python/_snowflake.py python/
+COPY python/__init__.py python/_snowflake.py python/dbt_runner.py python/
 COPY python/identity/ python/identity/
 COPY python/extract/__init__.py python/extract/
 COPY python/extract/impect/ python/extract/impect/

@@ -1,0 +1,78 @@
+version: 2
+
+# ============================================================================
+# REEP_RAW source tables (snowflake/ddl/20261210_reep_raw.sql), written by
+# python/extract/reep/ (store.py). Append-only: a row that disappears from a
+# later release is recorded in REMOVALS, never deleted, so "current" is
+# derived in staging (macros/reep_present.sql). Women's entities never pass
+# landing; blank gender is kept and staging decides.
+# ============================================================================
+
+sources:
+  - name: reep
+    description: >
+      Cross-provider football ids from Reep, the football identity register
+      (reep.football), released weekly-ish under CC0 and loaded by
+      python/extract/reep/. The release stamp each row first appeared in is
+      FIRST_RELEASE; the loaded release stamps (e.g. 2026-11-23.1) are listed in
+      RELEASES. Only ids and names are stored.
+    database: CAFC_DB
+    schema: REEP_RAW
+    config:
+      enabled: "{{ var('reep_enabled', false) }}"   # off until rollout (dbt_project.yml vars)
+
+    tables:
+      - name: RELEASES
+        description: "One row per loaded release stamp (STATUS = 'LOADED'). Holds the release stamp, manifest checksum and row counts."
+        columns:
+          - name: RELEASE_STAMP
+            tests: [not_null]
+
+      - name: ENTITIES
+        description: "Reep entities. A new row whenever any column changes; the old version gets a REMOVALS row keyed (REEP_ID, ROW_HASH)."
+        columns:
+          - name: REEP_ID
+            tests: [not_null]
+          - name: ENTITY_TYPE
+          - name: CANONICAL_NAME
+          - name: GENDER
+            description: "men, women (never landed) or blank."
+          - name: COUNTRY
+          - name: FIRST_RELEASE
+          - name: ROW_HASH
+
+      - name: BRIDGES
+        description: "One row per distinct (REEP_ID, PROVIDER, NAMESPACE, EXTERNAL_ID) appearance."
+        columns:
+          - name: REEP_ID
+            tests: [not_null]
+          - name: PROVIDER
+          - name: NAMESPACE
+          - name: EXTERNAL_ID
+          - name: ENTITY_TYPE
+          - name: FIRST_RELEASE
+
+      - name: REDIRECTS
+        description: "Merged Reep ids: FROM_ID now lives on as TO_ID. Keyed (FROM_ID, TO_ID)."
+
+      - name: PROVIDER_ALIASES
+        description: "Names providers use for an entity. Keyed on all file columns."
+
+      - name: OVERLAY_LINKS
+        description: "Wikidata id (QID) per entity. Keyed (REEP_ID, QID)."
+
+      - name: REMOVALS
+        description: "Rows present in an earlier release and absent from REMOVED_IN_RELEASE. TABLE_NAME is the raw table name; ROW_KEY is OBJECT_CONSTRUCT of its natural key (upper-case column names)."
+
+  # CORE.INGESTION_RUNS was not declared as a dbt source anywhere. Declared
+  # here under its own source name so it cannot collide with the `core`
+  # source in models/canonical/_core_sources.yml.
+  - name: reep_ops
+    description: "Platform run log used by the Reep freshness check (tests/reep_last_check_fresh.sql)."
+    database: CAFC_DB
+    schema: CORE
+    config:
+      enabled: "{{ var('reep_enabled', false) }}"
+    tables:
+      - name: INGESTION_RUNS
+        description: "One row per extractor run. The Reep loader writes SOURCE_SYSTEM = 'REEP' and closes it SUCCESS (including an up-to-date run that loads nothing) or FAILED."

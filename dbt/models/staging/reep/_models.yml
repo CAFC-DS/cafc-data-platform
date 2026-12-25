@@ -1,0 +1,115 @@
+version: 2
+
+# ============================================================================
+# Reep staging and provider-id models (spec:
+# docs/superpowers/specs/2026-12-10-reep-crosswalk-design.md, dbt section).
+# "Current" = not removed since last appearance (macros/reep_present.sql),
+# redirects followed to the surviving id, women's entities excluded on their
+# current gender (blank kept). Provider columns are NULL when Reep has more
+# than one id for that provider on the entity.
+# ============================================================================
+
+models:
+
+  - name: stg_reep__redirects_current
+    description: "Current Reep redirects with chains followed to the final id. final_id NULL = unresolvable (ambiguous, cycle, or > 10 hops)."
+    columns:
+      - name: from_id
+        tests: [unique, not_null]
+      - name: final_id
+        description: "Surviving Reep id at the end of the chain."
+        tests:
+          - not_null:
+              config:
+                severity: warn
+      - name: hops
+
+  - name: stg_reep__entities_current
+    description: "One row per current, non-redirected, non-women Reep entity."
+    columns:
+      - name: reep_id
+        tests: [unique, not_null]
+      - name: entity_type
+      - name: canonical_name
+      - name: gender
+        description: "men or NULL (blank). women never appear."
+      - name: country
+      - name: first_release
+
+  - name: stg_reep__bridges_current
+    description: "Current provider ids per current Reep entity, re-pointed through redirects."
+    columns:
+      - name: reep_id
+        tests: [not_null]
+      - name: provider
+      - name: namespace
+      - name: external_id
+      - name: entity_type
+
+  - name: int_reep__player_provider_ids
+    description: "One row per current Reep player; one column per provider (NULL if Reep has more than one id)."
+    columns:
+      - name: reep_id
+        tests: [unique, not_null]
+      - name: impect_id
+        description: "impect/player"
+      - name: wyscout_id
+        description: "wyscout/player"
+      - name: transfermarkt_id
+        description: "transfermarkt/spieler"
+      - name: skillcorner_id
+        description: "skillcorner/player"
+      - name: opta_id
+        description: "opta/person"
+      - name: capology_id
+        description: "capology/player"
+      - name: fbref_id
+        description: "fbref/person"
+      - name: sofascore_id
+        description: "sofascore/player"
+      - name: statsbomb_id
+        description: "statsbomb/offline_player"
+
+  - name: int_reep__team_provider_ids
+    description: "One row per current men's Reep team; provider columns match on provider (any namespace)."
+    columns:
+      - name: reep_id
+        tests: [unique, not_null]
+
+  - name: int_reep__coach_provider_ids
+    description: "One row per current Reep coach in the men's game (gender men, or blank with an IMPECT coach id seen in a men's IMPECT iteration)."
+    columns:
+      - name: reep_id
+        tests: [unique, not_null]
+
+  - name: int_reep__cafc_player_ids
+    description: "CAFC player id -> Reep id and provider ids via CORE.PLAYER_IDENTITIES (IMPECT). Players in int_reep__cafc_conflicts get no row."
+    columns:
+      - name: cafc_player_id
+        tests: [unique, not_null]
+      - name: reep_id
+        tests: [unique, not_null]
+      - name: impect_id
+      - name: wyscout_id
+      - name: transfermarkt_id
+      - name: skillcorner_id
+      - name: opta_id
+      - name: capology_id
+      - name: fbref_id
+      - name: sofascore_id
+      - name: statsbomb_id
+
+  - name: int_reep__cafc_conflicts
+    description: "Review list of Reep/CAFC conflicts, one row per (conflict_type, reep_id). Not written to CORE."
+    columns:
+      - name: conflict_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['reep_to_many_cafc', 'cafc_to_many_reep', 'wyscout_mismatch']
+      - name: reep_id
+        tests: [not_null]
+      - name: cafc_player_ids
+        description: "Array of the CAFC player ids concerned."
+      - name: detail

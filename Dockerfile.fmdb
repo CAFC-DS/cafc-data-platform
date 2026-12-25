@@ -1,0 +1,27 @@
+# fmdb-sync (Railway): weekly FMDB Pro + Reep crosswalk + Wikimedia photos into
+# CAFC_DB, link-only FMDB identity links, then the FMDB/Reep/photo dbt models.
+# Cron "0 6 * * 1" UTC (Monday 06:00). Stages and variables: docs/fmdb-sync-runbook.md.
+# One stage by hand:
+#   python -u -m python.extract.fmdb.railway_sync --stages players
+# Variables: FMDB_API_KEY, SNOWFLAKE_ACCOUNT / USER / ROLE / WAREHOUSE / DATABASE,
+# SNOWFLAKE_PRIVATE_KEY (PEM text), optional FMDB_RAW_SCHEMA, FMDB_KITS_MAX_PER_RUN,
+# FMDB_MIN_ROW_RATIO, FMDB_IDENTITY_MAX_NEW_LINKS.
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY python/extract/fmdb/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    "dbt-core~=1.11.0" "dbt-snowflake~=1.11.0"
+
+COPY python/__init__.py python/_snowflake.py python/dbt_runner.py python/
+COPY python/identity/ python/identity/
+COPY python/extract/__init__.py python/extract/
+COPY python/extract/fmdb/ python/extract/fmdb/
+COPY python/extract/reep/ python/extract/reep/
+COPY python/extract/wikimedia/ python/extract/wikimedia/
+COPY dbt/ dbt/
+
+ENV PYTHONPATH=/app DBT_PROJECT_DIR=/app/dbt
+
+CMD ["python", "-u", "-m", "python.extract.fmdb.railway_sync"]
