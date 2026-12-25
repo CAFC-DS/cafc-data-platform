@@ -48,6 +48,8 @@ class TableSpec:
         exempt from removals) when any of them is a women entity in this load.
     hashed: raw table also stores ROW_HASH over the non-key columns, and a
         changed hash makes a new row (entities only).
+    ignored: known extra CSV columns after `columns`, not landed. They stay in
+        the archived file on the stage.
     """
     name: str
     file: str
@@ -55,6 +57,7 @@ class TableSpec:
     key: tuple[str, ...]
     women_cols: tuple[str, ...] = ("REEP_ID",)
     hashed: bool = False
+    ignored: tuple[str, ...] = ()
 
     @property
     def raw(self) -> str:
@@ -72,7 +75,8 @@ class TableSpec:
 SPECS = (
     TableSpec("ENTITIES", "entities.csv.gz",
               ("REEP_ID", "ENTITY_TYPE", "CANONICAL_NAME", "GENDER", "COUNTRY"),
-              key=("REEP_ID",), hashed=True),
+              key=("REEP_ID",), hashed=True,
+              ignored=("CORROBORATION_STATUS",)),
     TableSpec("BRIDGES", "bridges.csv.gz",
               ("REEP_ID", "PROVIDER", "NAMESPACE", "EXTERNAL_ID", "ENTITY_TYPE"),
               key=("REEP_ID", "PROVIDER", "NAMESPACE", "EXTERNAL_ID")),
@@ -135,8 +139,9 @@ def _check_headers(paths: dict[str, Path]) -> None:
             continue
         want = [c.lower() for c in spec.columns]
         got = read_header(paths[spec.file])
-        if got != want:
+        if got != want and got != want + [c.lower() for c in spec.ignored]:
             raise HeaderError(f"{spec.file}: header {got} != expected {want}; not loading")
+
 
 def archive_and_land(conn, release: Release, paths: dict[str, Path], load_id: str) -> None:
     """PUT every downloaded file to the stage, then COPY the CSVs into landing."""

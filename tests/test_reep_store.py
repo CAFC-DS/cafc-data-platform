@@ -56,6 +56,30 @@ def test_matching_csv_header_lands(tmp_path):
     assert conn.find(r"^PUT ") and conn.find(r"^COPY INTO")
 
 
+@pytest.mark.real_headers
+def test_known_trailing_entities_column_is_not_landed(tmp_path):
+    # Reep added corroboration_status to entities.csv in release 2026-12-18.1.
+    f = _csv_gz(tmp_path / "entities.csv.gz",
+                "reep_id,entity_type,canonical_name,gender,country,corroboration_status")
+    conn = Conn()
+    archive_and_land(conn, RELEASE, {"entities.csv.gz": f}, LOAD_ID)
+    copy = conn.find(r"^COPY INTO")[0]
+    assert "$5" in copy and "$6" not in copy
+
+
+@pytest.mark.real_headers
+@pytest.mark.parametrize("name,header", [
+    ("entities.csv.gz", "reep_id,entity_type,canonical_name,gender,country,something_new"),
+    ("entities.csv.gz", "reep_id,corroboration_status,entity_type,canonical_name,gender,country"),
+    ("bridges.csv.gz", "reep_id,provider,namespace,external_id,entity_type,corroboration_status"),
+])
+def test_unknown_or_moved_column_still_refuses(tmp_path, name, header):
+    conn = Conn()
+    with pytest.raises(reep_store.HeaderError, match=name):
+        archive_and_land(conn, RELEASE, {name: _csv_gz(tmp_path / name, header)}, LOAD_ID)
+    assert not conn.find(r"^PUT ")
+
+
 class Conn:
     """Records normalised SQL; scripted fetchone / rowcount by regex on the SQL."""
 
